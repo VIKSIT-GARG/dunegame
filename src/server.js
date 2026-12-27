@@ -129,7 +129,21 @@ function sendTick(e) {
   }
 }
 
-setInterval(() => {
+// Fixed 30 Hz clock: setInterval truncates 33.3 ms to 33 and drifts under load, which made the
+// server run slightly faster or slower than the clients' 30 Hz input stream. Ticks are counted
+// against real time instead, so the average rate is exact and a late tick is caught up.
+const TICK_MS = 1000 / TICK_RATE;
+let nextTick = performance.now();
+function loop() {
+  const now = performance.now();
+  let n = 0;
+  while (now >= nextTick && n < 4) { tickAll(); nextTick += TICK_MS; n++; }
+  if (now - nextTick > TICK_MS * 4) nextTick = now;            // hopelessly behind (machine slept): resync
+  setTimeout(loop, Math.max(1, nextTick - performance.now()));
+}
+setTimeout(loop, TICK_MS);
+
+function tickAll() {
   lobby.sweep();
   for (const e of lobby.rooms.values()) {
     if (e.clients.size === 0) continue;
@@ -152,6 +166,6 @@ setInterval(() => {
     if (room.tick % SEND_EVERY !== 0) continue;
     sendTick(e);
   }
-}, 1000 / TICK_RATE);
+}
 
 server.listen(PORT, () => console.log(`The Hunger running on http://localhost:${PORT}`));

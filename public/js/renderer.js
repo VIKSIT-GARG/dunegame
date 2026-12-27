@@ -58,9 +58,20 @@ const SUN_COL_DAY = SUN_COLOR.clone(), SUN_COL_DUSK = new THREE.Color(1.0, 0.4, 
 const BLIND = { value: 0 };
 const MAX_RIP = 32;
 const RIPPLES = { value: Array.from({ length: MAX_RIP }, () => new THREE.Vector4()) };
+// The hunter's senses (blind view only), painted straight onto the sand so they hug the dunes:
+// your own worm (a glowing segmented body plus a heading chevron), your eruption reach,
+// and the tremors of nearby prey.
+const MAX_TREM = 8;
+const ME = { value: new THREE.Vector4() };       // x, z, heading, eruption radius (w <= 0: no own worm)
+const MEFX = { value: new THREE.Vector4() };     // hot (prey in range 0..1), windup progress 0..1, time, alpha
+const TREM = { value: Array.from({ length: MAX_TREM }, () => new THREE.Vector4()) };   // x, z, s, alpha
+const BODY = { value: Array.from({ length: 8 }, () => new THREE.Vector2()) };          // joints, head first
 const RIPPLE_GLSL = `
   uniform float uBlind;
   uniform vec4 uRip[${MAX_RIP}];
+  uniform vec4 uMe, uMeFx;
+  uniform vec4 uTrem[${MAX_TREM}];
+  uniform vec2 uBody[8];
   // sum of expanding wavefronts at p; fill = soft disc inside the young, loud ones
   float ripField(vec2 p, out float fill) {
     float s = 0.0; fill = 0.0;
@@ -70,7 +81,7 @@ const RIPPLE_GLSL = `
       vec2 d2 = p - r.xy;
       if (abs(d2.x) > r.z + 40.0 || abs(d2.y) > r.z + 40.0) continue;
       float d = length(d2);
-      float w = 2.5 + r.z * 0.05;
+      float w = 3.2 + r.z * 0.055;
       float x = (d - r.z) / w;
       s += exp(-x * x) * r.w;
       fill += (1.0 - smoothstep(0.0, r.z + 1.0, d)) * r.w;
@@ -80,23 +91,111 @@ const RIPPLE_GLSL = `
   vec3 ripColor(float rf, float fill, float line) {
     // heat in the sand: amber fronts, white-hot where loud fronts overlap, brighter on contours
     return vec3(1.7, 0.62, 0.22) * rf * (0.55 + line * 2.2) + vec3(1.2, 1.1, 1.0) * rf * rf * 0.35
-      + vec3(0.35, 0.09, 0.03) * fill * 0.22;
+      + vec3(0.35, 0.09, 0.03) * fill * 0.08;
+  }
+  // crisp anti-aliased band |x| < w (x in world units)
+  float hBand(float x, float w) { float fw = max(fwidth(x), 1e-3); return 1.0 - smoothstep(w, w + fw * 1.5, abs(x)); }
+  float segD(vec2 p, vec2 a, vec2 b, out float h) {
+    vec2 pa = p - a, ba = b - a;
+    h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
+    return length(pa - ba * h);
+  }
+  vec3 huntOverlay(vec2 p) {
+    vec3 c = vec3(0.0);
+    float T = uMeFx.z;
+    // prey tremors: a warm heartbeat blob with a small ring pushed out on every beat
+    for (int i = 0; i < ${MAX_TREM}; i++) {
+      vec4 t = uTrem[i];
+      if (t.w <= 0.0) continue;
+      vec2 d2 = p - t.xy;
+      if (abs(d2.x) > 110.0 || abs(d2.y) > 110.0) continue;
+      float d = length(d2), s = t.z;
+      float ph = fract(T * (1.1 + s * 1.3) + float(i) * 0.37);
+      float beat = exp(-ph * 10.0) + 0.7 * exp(-abs(ph - 0.2) * 16.0);       // lub-dub
+      float core = 11.0 + 9.0 * s;
+      float blob = exp(-d * d / (core * core)) * (0.5 + 0.8 * beat);
+      float blob2 = exp(-d * d / (core * core * 6.0)) * 0.25;
+      float rr = 8.0 + ph * (42.0 + 40.0 * s);
+      float ring = hBand(d - rr, 1.6 + 1.6 * s) * (1.0 - ph) * (1.0 - ph);
+      c += vec3(1.9, 0.26, 0.2) * ((blob + blob2) * (0.5 + 0.55 * s) + ring * (0.5 + 0.7 * s)) * t.w;
+    }
+    float A = uMeFx.w;
+    if (uMe.w <= 0.0 || A <= 0.001) return c;
+    vec2 dm = p - uMe.xy;
+    float dist = length(dm), R = uMe.w;
+    if (dist > max(R + 30.0, 150.0)) return c;
+    float hot = uMeFx.x, wp = uMeFx.y;
+    // ---- eruption reach: dashed teal normally, hot pulsing orange with prey inside
+    float ang = atan(dm.y, dm.x);
+    float dash = step(0.42, fract(ang * 4.456 - T * 0.25));             // 28 dashes, slowly turning
+    float pulse = 0.5 + 0.5 * sin(T * 15.0);
+    float edge = dist - R;
+    vec3 teal = vec3(0.25, 1.1, 1.25);
+    vec3 hotC = vec3(2.4, 0.62, 0.12);
+    float lnCool = hBand(edge, 1.4) * dash;
+    float lnHot = hBand(edge, 1.8 + 1.6 * pulse);
+    float inside = 1.0 - smoothstep(R - 1.0, R + 1.0, dist);
+    vec3 ring = teal * (lnCool * 0.9 + inside * 0.025) * (1.0 - hot)
+      + hotC * (lnHot * (0.75 + 0.6 * pulse) + inside * (0.012 + 0.03 * pulse) + hBand(edge + 8.0, 1.0) * 0.45 * pulse) * hot;
+    // where the prey is: a warm arc on the ring towards each tremor
+    for (int i = 0; i < ${MAX_TREM}; i++) {
+      vec4 t = uTrem[i];
+      if (t.w <= 0.0) continue;
+      vec2 tv = t.xy - uMe.xy;
+      float tl = length(tv);
+      if (tl < 1.0) continue;
+      float ca = dot(dm / max(dist, 1e-3), tv / tl);
+      ring += vec3(1.8, 0.32, 0.2) * smoothstep(0.965, 0.995, ca) * hBand(edge, 2.6) * t.w * (0.4 + 0.8 * t.z) * (tl > R ? 1.0 : 0.3) * (1.0 - 0.6 * hot);
+    }
+    // windup: the ring closes in to the centre and fills behind it
+    if (wp > 0.0) {
+      float rc = R * (1.0 - wp);
+      ring += vec3(2.2, 1.3, 0.8) * hBand(dist - rc, 2.2) + hotC * 0.07 * (smoothstep(rc - 2.0, rc + 2.0, dist) * inside);
+    }
+    c += ring * A;
+    // ---- own worm: a segmented, glowing body along the path, a bright head and a chevron ahead
+    float bd = 1e5, bt = 0.0;
+    for (int i = 0; i < 7; i++) {
+      float h; float dd = segD(p, uBody[i], uBody[i + 1], h);
+      float tt = (float(i) + h) / 7.0;
+      float sd = dd - mix(14.0, 4.5, tt);
+      if (sd < bd) { bd = sd; bt = tt; }
+    }
+    float rib = 0.72 + 0.28 * cos(bt * 7.0 * 6.2831);
+    float body = 1.0 - smoothstep(-1.2, 1.2, bd);
+    float halo = exp(-max(bd, 0.0) / 7.0) * 0.3 + exp(-max(bd, 0.0) / 26.0) * 0.08;
+    vec3 ice = vec3(0.35, 1.25, 1.55);
+    vec3 bodyC = mix(vec3(1.2, 1.75, 1.9), ice * 0.7, smoothstep(0.0, 0.45, bt)) * rib;
+    c += (bodyC * body + ice * halo * (1.0 - body)) * A;
+    vec2 f = vec2(cos(uMe.z), sin(uMe.z));
+    float u = dot(dm, f), v = abs(dm.x * f.y - dm.y * f.x);
+    float flow = fract(T * 1.6);
+    for (int k = 0; k < 2; k++) {
+      float ap = 36.0 + float(k) * 15.0 + flow * 5.0;
+      float hh; float cd = segD(vec2(u, v), vec2(ap, 0.0), vec2(ap - 12.0, 13.0), hh);
+      float a = k == 0 ? 1.0 : 0.5;
+      c += vec3(2.0, 2.2, 2.2) * hBand(cd, 2.0) * a * A;
+    }
+    return c;
   }`;
-// terrain in the blind view: near-black relief, contour lines every 3 units, ripples on top
+// terrain in the blind view: dark relief, crisp contour lines every 3 units, ripples and senses on top
 const BLIND_TERRAIN_GLSL = `
-  vec3 blindTerrain(vec3 lit, vec3 wp, float fused) {
-    float lum = dot(lit, vec3(0.299, 0.587, 0.114));
-    vec3 base = vec3(0.008, 0.011, 0.02) + vec3(0.022, 0.03, 0.05) * lum;
+  vec3 blindTerrain(vec3 lit, vec3 wp, float fused, vec3 nW) {
+    // hillshade from a fixed light, so the relief reads without a sun
+    float hs = clamp(dot(nW, normalize(vec3(-0.45, 0.8, -0.4))), 0.0, 1.0);
+    hs = hs * hs;
+    vec3 base = vec3(0.006, 0.009, 0.016) + vec3(0.03, 0.045, 0.07) * hs;
     float c = wp.y / 3.0;
     float fw = max(fwidth(c), 1e-4);
-    float line = 1.0 - clamp(abs(fract(c + 0.5) - 0.5) / (fw * 1.2), 0.0, 1.0);
+    float line = 1.0 - clamp(abs(fract(c + 0.5) - 0.5) / (fw * 1.1), 0.0, 1.0);
     float c5 = c / 5.0, fw5 = max(fwidth(c5), 1e-4);
-    float major = 1.0 - clamp(abs(fract(c5 + 0.5) - 0.5) / (fw5 * 1.6), 0.0, 1.0);
-    float keep = (1.0 - smoothstep(0.3, 0.8, fw)) * fused;     // fade where lines crowd and on the glass lips
+    float major = 1.0 - clamp(abs(fract(c5 + 0.5) - 0.5) / (fw5 * 1.5), 0.0, 1.0);
+    float keep = (1.0 - smoothstep(0.35, 0.85, fw)) * fused;    // fade where lines crowd and on the glass lips
     line *= keep; major *= keep;
-    vec3 col = base + vec3(0.007, 0.03, 0.036) * line + vec3(0.02, 0.085, 0.1) * major;
+    vec3 col = base + vec3(0.016, 0.06, 0.07) * line * (0.6 + 0.6 * hs) + vec3(0.035, 0.15, 0.175) * major;
     float fill; float rf = ripField(wp.xz, fill);
     col += ripColor(rf, fill, max(line, major));
+    col += huntOverlay(wp.xz);
     return col;
   }`;
 // glass pans: per-pan radius scale (cracking in last light), jagged broken edge, hot cracks
@@ -143,7 +242,7 @@ const PAN_GLSL = `
     vec3 b = vec3(0.004, 0.005, 0.009) + vec3(0.03, 0.012, 0.012) * hatch;
     b += vec3(0.5, 0.1, 0.06) * smoothstep(0.9, 1.0, e) * 0.6;
     float fill; float rf = ripField(wp.xz, fill);
-    b += ripColor(rf, fill, 0.0) * 0.6;
+    b += ripColor(rf, fill, 0.0) * 0.6 + huntOverlay(wp.xz);
     return mix(c, b, uBlind);
   }`;
 const MARGIN = 1100;          // terrain beyond the arena edge
@@ -214,6 +313,13 @@ const DETAIL = 3;
 const MIRROR_ONLY = 4;   // coarse stand-ins only the mirror camera sees
 const MAIN_ONLY = 5;     // full-detail meshes the mirror camera skips
 function detail(obj) { obj.traverse(o => { if (o.isMesh) o.layers.set(DETAIL); }); return obj; }
+// upload only the live part of an instanced mesh's buffers (not the whole pool every frame)
+function dirty(mesh, n, color) {
+  if (n <= 0) return;
+  const m = mesh.instanceMatrix;
+  m.clearUpdateRanges(); m.addUpdateRange(0, n * 16); m.needsUpdate = true;
+  if (color && mesh.instanceColor) { const c = mesh.instanceColor; c.clearUpdateRanges(); c.addUpdateRange(0, n * 3); c.needsUpdate = true; }
+}
 
 // GPU wind: bends instanced foliage by height, phase from the instance's world position
 function windy(material, timeUniform, amount) {
@@ -572,7 +678,8 @@ export class Renderer {
     this.quality = q;
     const P = this.P = PRESETS[q];
     this.volMat.uniforms.uSteps.value = P.vol;
-    this.compositePass.uniforms.uVolOn.value = P.vol > 0 ? 1 : 0;
+    this.volActive = P.vol > 0 && !(this.blindV >= 0.99);
+    this.compositePass.uniforms.uVolOn.value = this.volActive ? 1 : 0;
     this.compositePass.uniforms.uFogOn.value = P.vol > 0 ? 0 : 1;
     this.bloomPass.enabled = P.bloom > 0;
     this.bloomPass.levels = P.bloom;
@@ -590,8 +697,11 @@ export class Renderer {
     if (this.terrain) this.terrain.castShadow = P.terrainShadow;
     for (const m of this.densityMeshes || []) m.count = Math.floor(m.userData.total * P.pebbles);
     this.glintUniform.value = P.glint;
-    if (P.tex > this.texSize) this.upgradeTextures(P.tex);
+    const upgrade = P.tex > this.texSize;
+    if (upgrade) this.upgradeTextures(P.tex);
     this.resize();
+    // materials were flagged for a rebuild: compile them now rather than mid-game
+    if ((prevShadow !== shadowOn || upgrade) && this.map && !this.building) this.warmUp();
   }
 
   // Ultra: regenerate sand and rock at 1024² the first time it's chosen, and swap them in place
@@ -782,9 +892,15 @@ export class Renderer {
     this.particleMesh.layers.set(DETAIL);
     this.scene.add(this.particleMesh);
 
+    // Dedicated shadow-depth materials for the dynamic casters. three.js shares one depth
+    // material between all casters and only re-picks its program when e.g. the instancing flag
+    // changes, so which variants exist depended on draw order: new ones compiled mid-game.
+    // With these, every shared-depth user is instanced and textured, and the variants are fixed.
+    this.depthMat = { hull: new THREE.MeshDepthMaterial(), front: new THREE.MeshDepthMaterial(), dbl: new THREE.MeshDepthMaterial(), inst: new THREE.MeshDepthMaterial(), teeth: new THREE.MeshDepthMaterial() };
     // burrower trail mounds
     this.mounds = onLayer1(new THREE.InstancedMesh(new THREE.SphereGeometry(1, 16, 10), this.mat.mound, 300));
     this.mounds.castShadow = this.mounds.receiveShadow = true;
+    this.mounds.customDepthMaterial = this.depthMat.inst;
     this.mounds.frustumCulled = false;
     this.mounds.count = 0;
     this.scene.add(this.mounds);
@@ -796,6 +912,27 @@ export class Renderer {
     this.burrowGlow.frustumCulled = false;
     this.burrowGlow.count = 0;
     this.scene.add(this.burrowGlow);
+    // light pillars for loud ripples (blind view), one instanced draw
+    this.pillarList = [];
+    this.pillars = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 10, 1, true).translate(0, 0.5, 0), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      vertexShader: `varying float vY; varying vec3 vC; varying vec3 vN; varying vec3 vV;
+        void main(){ vY = uv.y; vC = vec3(1.0);
+          #ifdef USE_INSTANCING_COLOR
+            vC = instanceColor;
+          #endif
+          vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vN = normalize(mat3(modelMatrix * instanceMatrix) * normal); vV = cameraPosition - w.xyz;
+          gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `varying float vY; varying vec3 vC; varying vec3 vN; varying vec3 vV;
+        void main(){ float core = pow(abs(dot(normalize(vN.xz), normalize(vV.xz))), 3.0);
+          float a = pow(1.0 - vY, 1.7) * (0.25 + 0.75 * core);
+          gl_FragColor = vec4(vC * a, a); }`,
+    }), 12);
+    this.pillars.setColorAt(0, new THREE.Color());
+    this.pillars.frustumCulled = false;
+    this.pillars.count = 0;
+    this.scene.add(this.pillars);
     this.burrowers = new Map();   // id -> { disc, worm, ... } per burrower player
     this.rips = [];               // live sonar ripples
     this.emberCol = new THREE.Color(9, 4.2, 1.6);
@@ -826,10 +963,11 @@ export class Renderer {
       sh.uniforms.uSunDir = { value: SUN_DIR };
       sh.uniforms.uBlind = BLIND;
       sh.uniforms.uRip = RIPPLES;
+      sh.uniforms.uMe = ME; sh.uniforms.uMeFx = MEFX; sh.uniforms.uTrem = TREM; sh.uniforms.uBody = BODY;
       sh.vertexShader = 'varying vec3 vGW;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
         '#include <worldpos_vertex>\n vGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = 'varying vec3 vGW;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + RIPPLE_GLSL + BLIND_TERRAIN_GLSL + '\n' + sh.fragmentShader
-        .replace('#include <opaque_fragment>', 'if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r)), uBlind);\n#include <opaque_fragment>')
+        .replace('#include <opaque_fragment>', 'if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r), normalize((vec4(normal, 0.0) * viewMatrix).xyz)), uBlind);\n#include <opaque_fragment>')
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         if (uGlint > 0.0) {
           vec3 cell = floor(vGW * 0.3);
@@ -955,7 +1093,7 @@ export class Renderer {
       // cheap glass for Low/Medium: sky-tinted fresnel, no mirror pass
       this.glassCheap = new THREE.Mesh(panGeo.clone(), new THREE.ShaderMaterial({
         uniforms: { tNormal: { value: this.tex.glass }, uTime: this.glassTime, uWake: { value: this.wakeData },
-          uBlind: BLIND, uRip: RIPPLES, uPanS: PAN_S, uCrack: CRACK },
+          uBlind: BLIND, uRip: RIPPLES, uPanS: PAN_S, uCrack: CRACK, uMe: ME, uMeFx: MEFX, uTrem: TREM, uBody: BODY },
         vertexShader: `attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}]; varying vec3 vWorld; varying float vEdge; varying float vS;
           void main(){ vEdge = aEdge; vS = uPanS[int(aPan + 0.5)]; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
         fragmentShader: `uniform sampler2D tNormal; varying vec3 vWorld; varying float vEdge;
@@ -991,7 +1129,8 @@ export class Renderer {
           uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
             tNormal: { value: this.tex.glass }, uTime: { value: 0 }, uWake: { value: null },
             tMirrorDepth: { value: null }, uNear: { value: 1 }, uFar: { value: 10000 }, uTexel: { value: new THREE.Vector2() },
-            uShimmer: { value: 0 }, uBlind: { value: 0 }, uRip: { value: null }, uPanS: { value: null }, uCrack: { value: 0 } },
+            uShimmer: { value: 0 }, uBlind: { value: 0 }, uRip: { value: null }, uPanS: { value: null }, uCrack: { value: 0 },
+            uMe: { value: null }, uMeFx: { value: null }, uTrem: { value: null }, uBody: { value: null } },
           vertexShader: `uniform mat4 textureMatrix; attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}];
             varying vec4 vUv; varying vec3 vWorld; varying float vEdge; varying float vS;
             void main(){ vUv = textureMatrix * vec4(position, 1.0); vEdge = aEdge; vS = uPanS[int(aPan + 0.5)];
@@ -1054,6 +1193,7 @@ export class Renderer {
       gu.uWake.value = this.wakeData;
       gu.uTime = this.glassTime;
       gu.uBlind = BLIND; gu.uRip = RIPPLES; gu.uPanS = PAN_S; gu.uCrack = CRACK;
+      gu.uMe = ME; gu.uMeFx = MEFX; gu.uTrem = TREM; gu.uBody = BODY;
       const mrt = this.reflector.getRenderTarget();
       mrt.depthTexture = new THREE.DepthTexture(mrt.width, mrt.height);
       gu.tMirrorDepth.value = mrt.depthTexture;
@@ -1267,11 +1407,82 @@ export class Renderer {
       jitter(m, i, pebbleBase, 0.3);
     }, { detail: true, density: true, grid: 2 });
 
+    this.building = true;
     this.setQuality(this.quality);
+    this.building = false;
+    this.warmUp();
+  }
+
+  // Compile every shader the match can need up front: one of each pooled effect is shown for a
+  // single offscreen frame (main, shadow and sun-depth passes), so nothing compiles mid-game
+  // (first eruption, flare, thumper, skimmer, role switch).
+  warmUp() {
+    const r = this.renderer, at = this.camTarget, x = at.x, z = at.z;
+    const shown = [];
+    const show = o => { o.visible = true; shown.push(o); return o; };
+    const disc = this.takeDisc(); this.placeDisc(disc, x, z); show(disc);
+    const worm = this.takeWorm(); worm.position.set(x, this.heightAt(x, z), z); worm.scale.setScalar(40); show(worm);
+    const skims = [0, 1, 2].map(h => { const sk = this.makeSkimmer('#ffffff', h); sk.grp.position.set(x + h * 40, 20, z); sk.grp.scale.setScalar(SKIM_R); sk.under.position.set(x, 2, z); for (const pl of sk.plumes) pl.visible = true; return sk; });
+    this.flare(x, z); const fl = this.flares[this.flares.length - 1];
+    fl.core.position.set(x, 60, z); fl.halo.position.set(x, 60, z);
+    this.updateThumpers([[x, z, 50]], 0);
+    this.ring(x, z, 50, '#ffffff', 0.5, 0.1);
+    const inst = [this.mounds, this.particleMesh, this.burrowGlow, this.pillars, this.shards, this.shardPools];
+    const counts = inst.map(m => m.count);
+    for (const m of inst) { m.count = 1; this.dummy0 = this.dummy0 || new THREE.Object3D(); this.dummy0.position.set(x, 10, z); this.dummy0.scale.setScalar(10); this.dummy0.updateMatrix(); m.setMatrixAt(0, this.dummy0.matrix); m.instanceMatrix.needsUpdate = true; }
+    const glass = [this.glassCheap, this.reflector].filter(Boolean), glassVis = glass.map(g => g.visible);
+    for (const g of glass) g.visible = true;
+    const vis = this.blindHide.map(m => m.visible);
+    for (const m of this.blindHide) m.visible = true;
+    this.camera.position.copy(at).addScaledVector(CAM_OFFSET, 1.1); this.camera.lookAt(at); this.camera.updateMatrixWorld();
+    this.sun.position.copy(at).addScaledVector(SUN_DIR, 2500); this.sun.target.position.copy(at); this.sun.target.updateMatrixWorld();
+    this.lightCam.position.copy(at).addScaledVector(SUN_DIR, 3000); this.lightCam.lookAt(at); this.lightCam.updateMatrixWorld();
+    this.shadowFrozen = false;
+    const volActive = this.volActive;
+    this.volActive = this.P.vol > 0; this.compositePass.uniforms.uVolOn.value = this.volActive ? 1 : 0;
+    this.lightReady = false;
+    // the shadow and sun-depth cameras briefly cover the whole map, so every caster's depth
+    // variant (instanced, tinted, textured) is compiled too, not just the ones near the camera
+    const sc = this.sun.shadow.camera, lc = this.lightCam, half = this.W / 2 + MARGIN, mid = this.v3.set(this.W / 2, 0, this.W / 2);
+    const keepS = [sc.left, sc.right, sc.top, sc.bottom, sc.far], keepL = [lc.left, lc.right, lc.top, lc.bottom];
+    sc.left = lc.left = -half * 1.5; sc.right = lc.right = half * 1.5; sc.top = lc.top = half * 1.5; sc.bottom = lc.bottom = -half * 1.5; sc.far = 9000;
+    sc.updateProjectionMatrix(); lc.updateProjectionMatrix();
+    this.sun.position.copy(mid).addScaledVector(SUN_DIR, 3000); this.sun.target.position.copy(mid); this.sun.target.updateMatrixWorld();
+    lc.position.copy(mid).addScaledVector(SUN_DIR, 3000); lc.lookAt(mid); lc.updateMatrixWorld();
+    try { r.compile(this.scene, this.camera); this.renderFrame(0); this.lightReady = false; this.renderFrame(0); } catch (e) { console.warn('warm-up', e); }
+    [sc.left, sc.right, sc.top, sc.bottom, sc.far] = keepS; [lc.left, lc.right, lc.top, lc.bottom] = keepL;
+    sc.updateProjectionMatrix(); lc.updateProjectionMatrix();
+    this.volActive = volActive; this.compositePass.uniforms.uVolOn.value = volActive ? 1 : 0;
+    this.blindHide.forEach((m, i) => { m.visible = vis[i]; });
+    glass.forEach((g, i) => { g.visible = glassVis[i]; });
+    inst.forEach((m, i) => { m.count = counts[i]; });
+    // put everything back into its pool
+    for (const o of shown) o.visible = false;
+    this.discPool.push(disc); this.wormPool.push(worm);
+    for (const sk of skims) { sk.role = 0; this.dropPlayer(-1, sk); }
+    fl.on = false; fl.core.visible = fl.halo.visible = fl.pool.visible = false; fl.env = 0; this.flareLight.intensity = 0;
+    this.updateThumpers(null, 0);
+    for (const rr of this.ringPool) rr.mesh.visible = false;
+    for (const p of this.particles) this.particlePool.push(p);
+    this.particles.length = 0;
+    this.flash = 0;
+    this.volFresh = true;
   }
 
   // ------------------------------------------------------------ skimmers
   makeSkimmer(color, hullType = 0) {
+    // reuse a pooled model of this hull: disposing materials would release their shader
+    // programs, and the next skimmer would then stall on a recompile
+    const pool = this.skimPool || (this.skimPool = [[], [], []]);
+    const old = pool[hullType % 3].pop();
+    if (old) {
+      old.hullMat.color.set(color);
+      old.glowCol.set(color).lerp(this.tmpCol.setRGB(1, 0.7, 0.4), 0.5);
+      old.under.material.color.set(color).multiplyScalar(0.9);
+      old.grp.visible = old.under.visible = true;
+      old.x = old.z = old.a = old.bank = old.turn = old.trailT = 0; old.init = false; old.alive = true;
+      return old;
+    }
     const grp = new THREE.Group();
     const hullMat = new THREE.MeshPhysicalMaterial({
       color, map: this.tex.hull.map, normalMap: this.tex.hull.normalMap, roughnessMap: this.tex.hull.roughnessMap,
@@ -1291,17 +1502,23 @@ export class Renderer {
     const plumes = [plume];
     // only the hull casts shadows and blocks god rays: small parts aren't worth extra passes
     hull.castShadow = true; hull.layers.enable(1);
+    hull.customDepthMaterial = this.depthMat.hull;
     hull.receiveShadow = true;
     const under = new THREE.Mesh(this.geo.glowPlane, new THREE.MeshBasicMaterial({
       map: this.tex.glow, color: new THREE.Color(color).multiplyScalar(0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     this.scene.add(grp, under);
-    return { role: 0, grp, hullMat, nozzleMat, glowCol, plumes, under, x: 0, z: 0, a: 0, R: SKIM_R, bank: 0, turn: 0,
+    return { role: 0, hullType: hullType % 3, grp, hullMat, nozzleMat, glowCol, plumes, under, x: 0, z: 0, a: 0, R: SKIM_R, bank: 0, turn: 0,
       alive: true, trailT: 0, init: false };
   }
 
   dropPlayer(id, s) {
-    if (s.role === 0) { this.scene.remove(s.grp, s.under); s.hullMat.dispose(); s.nozzleMat.dispose(); s.under.material.dispose(); }
+    if (s.role === 0) {
+      s.grp.visible = s.under.visible = false;
+      const pool = this.skimPool || (this.skimPool = [[], [], []]);
+      if (pool[s.hullType].length < 8) pool[s.hullType].push(s);
+      else { this.scene.remove(s.grp, s.under); s.hullMat.dispose(); s.nozzleMat.dispose(); s.under.material.dispose(); }
+    }
     this.players.delete(id);
   }
 
@@ -1348,7 +1565,8 @@ export class Renderer {
     this.ring(x, y, ERUPT_R * 1.35, '#ffb070', 0.55, 0.22);
     this.ring(x, y, ERUPT_R * 2.6, '#ff7040', 0.95, 0.05);
     this.addGlow(x, y, 50, 4, 1.4, 0.4, 1.4, 1.1);
-    this.addRipple(x, y, 1, 340, 1.7);                 // the shockwave, felt in the blind view
+    this.addRipple(x, y, 1, 340, 2.2);                 // the shockwave, felt in the blind view
+    if (this.blindV > 0.05) this.pillarPing(x, y, 1);
     for (const c of this.cracks) if (c.on && (c.x - x) ** 2 + (c.z - y) ** 2 < 120 * 120) c.t = Math.max(c.t, WINDUP + 0.1);
     this.ca = Math.max(this.ca, 0.6);
   }
@@ -1357,7 +1575,7 @@ export class Renderer {
     this.burst(x, y, color, 50, 0.9);
     this.burst(x, y, '#b07a48', 30, 0.7);
     this.ring(x, y, 80, '#ff4a30', 0.7, 0.2);
-    this.addRipple(x, y, 1, 220, 1.3);
+    this.addRipple(x, y, 1, 220, 1.8);
   }
 
   flare(x, y) {
@@ -1585,13 +1803,13 @@ export class Renderer {
     }
     this.shardVis = prevVis; this.shardPrev = vis;   // swap: this frame's visible set becomes "previous"
     this.shards.count = this.shardPools.count = n;
-    this.shards.instanceMatrix.needsUpdate = this.shardPools.instanceMatrix.needsUpdate = true;
-    if (this.shards.instanceColor) this.shards.instanceColor.needsUpdate = true;
-    if (this.shardPools.instanceColor) this.shardPools.instanceColor.needsUpdate = true;
+    dirty(this.shards, n, true); dirty(this.shardPools, n, true);
 
     // ---- burrowers, ripples, thumpers, flares, cracks, rings
     this.updateBurrowers(burrowRows, myId, myRole, dt);
+    this.updateHunt(ctx, me, myRole, dt);
     this.updateRipples(ctx, dt);
+    this.updatePillars(dt);
     this.updateThumpers(myRole === 0 && state && state.th ? state.th : null, dt);
     this.updateFlares(dt);
     this.updateCracks(dt);
@@ -1612,8 +1830,7 @@ export class Renderer {
       i++;
     }
     this.particleMesh.count = pc;
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    dirty(this.particleMesh, pc, true);
 
     // ---- camera
     if (ctx.cinematic) {
@@ -1629,7 +1846,7 @@ export class Renderer {
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 4));
     }
     // the hunger sees further (ripples come from far away)
-    let zoom = me ? (me.role === 1 ? 1.22 : 1.02) : 1.2;
+    let zoom = me ? (me.role === 1 ? 1.26 : 1.02) : 1.2;   // about 24% further out as the hunger
     if (ctx.cinematic) zoom = 1.05;
     this.zoom = this.zoom === undefined ? zoom : this.zoom + (zoom - this.zoom) * (1 - Math.exp(-dt * 3));
     const cam = this.camera;
@@ -1652,10 +1869,17 @@ export class Renderer {
     this.sky.material.uniforms.uDusk.value = dusk;
     this.glintUniform.value = this.P.glint * (1 - B) * (1 - 0.4 * dusk);
     this.mat.mound.color.setRGB(0.75, 0.53, 0.31).lerp(this.tmpCol.setRGB(0.05, 0.035, 0.03), B);
-    this.mat.mound.emissive.setRGB(0.32 * B, 0.08 * B, 0.03 * B);
+    this.mat.mound.emissive.setRGB(0.1 * B, 0.07 * B, 0.14 * B);
 
+    // ---- fully blind: no visible sun, so skip the volumetric march, the sun-depth pass and
+    // shadow-map redraws (the sun is frozen in place so the old map stays valid)
+    const deepBlind = B >= 0.99;
+    const volOn = this.P.vol > 0 && !deepBlind;
+    if (volOn !== this.volActive) { this.volActive = volOn; this.volFresh = true; this.lightReady = false; this.compositePass.uniforms.uVolOn.value = volOn ? 1 : 0; }
+    this.shadowFrozen = deepBlind;
     // ---- lights follow the action
     const focus = this.v3b.copy(this.camTarget); focus.z -= 150;
+    if (!deepBlind) {
     this.sun.position.copy(focus).addScaledVector(SUN_DIR, 2500);
     this.sun.target.position.copy(focus);
     this.sun.target.updateMatrixWorld();
@@ -1663,6 +1887,7 @@ export class Renderer {
     this.lightCam.lookAt(focus);
     this.lightCam.updateMatrixWorld();
     this.lightCam.updateProjectionMatrix();
+    }
 
     // ---- glass: real mirror only when a pan is on screen and the preset allows it
     this.projScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
@@ -1715,7 +1940,8 @@ export class Renderer {
     mw.victory += ((ph === 'intermission' || ph === 'final' ? 1 : 0) - mw.victory) * k * 0.3;
     mw.death = Math.min(1, this.roleFlip * 0.9);
     mw.blind = B * 0.9;
-    this.moodLUT.update(mw);
+    // re-baking the LUT costs ~100k lerps plus a texture upload: during fades do it at ~20 Hz
+    if (this.frameNo % 3 === 0) this.moodLUT.update(mw);
     // chromatic aberration kicks on dash, eruptions and impacts (off for reduced motion)
     if (me && me.role === 0 && me.s.dash) this.ca = Math.max(this.ca, 0.55);
     this.ca *= Math.exp(-dt * 5);
@@ -1801,8 +2027,11 @@ export class Renderer {
         const s = Math.max(0, Math.min(1, r.s));
         const near = 30 + (1 - s) * 70;
         let dup = false;
-        for (const o of R) if (o.t < 0.34 && (o.x - r.x) ** 2 + (o.z - r.y) ** 2 < near * near) { dup = true; o.s = Math.max(o.s, 0.25 + s * 0.75); break; }
-        if (!dup) this.addRipple(r.x, r.y, 0.25 + s * 0.75, 70 + s * 200, 1.0 + s * 0.8);
+        for (const o of R) if (o.t < 0.5 && (o.x - r.x) ** 2 + (o.z - r.y) ** 2 < near * near) { dup = true; o.s = Math.max(o.s, 0.25 + s * 0.75); break; }
+        if (!dup) {
+          this.addRipple(r.x, r.y, 0.25 + s * 0.75, 80 + s * 220, 1.6 + s * 1.2);
+          if (s > 0.6) this.pillarPing(r.x, r.y, s);
+        }
       }
     }
     const U = RIPPLES.value;
@@ -1812,7 +2041,94 @@ export class Renderer {
       if (!r) { U[i].w = 0; continue; }
       const u = r.t / r.life;
       const rad = r.maxR * (1 - Math.pow(1 - u, 2.2));
-      U[i].set(r.x, r.z, rad, r.s * Math.pow(1 - u, 1.4) * (1 + 1.8 * Math.exp(-r.t * 9)) * 1.4);
+      U[i].set(r.x, r.z, rad, r.s * Math.pow(1 - u, 1.4) * (1 + 1.8 * Math.exp(-r.t * 9)) * 1.15);
+    }
+  }
+
+  // ---- the hunter's senses (blind view): own worm, eruption reach, prey tremors
+  updateHunt(ctx, me, myRole, dt) {
+    const T = this.time, B = this.blindV;
+    const H = this.hunt || (this.hunt = { hot: 0, alpha: 0, wind: 0, trem: new Map() });
+    const eR = ctx.eruptR > 0 ? ctx.eruptR : ERUPT_R;
+    this.eruptR = eR;
+    const mine = me && me.role === 1 ? this.burrowers.get(ctx.myId) : null;
+    // in range: eases on fast ("strike now"), off a little slower so it doesn't flicker
+    const hotT = myRole === 1 && ctx.inRange ? 1 : 0;
+    H.hot += (hotT - H.hot) * (1 - Math.exp(-dt * (hotT > H.hot ? 22 : 8)));
+    // windup progress 0..1: from main.js, else from our own windup flag
+    let wp = 0;
+    if (ctx.windup > 0) wp = Math.max(0, Math.min(1, 1 - ctx.windup / WINDUP));
+    else if (ctx.windup === undefined && mine && mine.windT >= 0) wp = Math.min(1, mine.windT / WINDUP);
+    H.wind = wp;
+    H.alpha += ((mine ? 1 : 0) - H.alpha) * (1 - Math.exp(-dt * 6));
+    if (mine) ME.value.set(me.x, me.z, mine.a, eR); else if (H.alpha < 0.01) ME.value.w = 0;
+    MEFX.value.set(H.hot, H.wind, T, H.alpha * B);
+    // body joints: walk back along the real path at a fixed spacing; straight back when idle
+    if (mine) {
+      const J = BODY.value, SP = 15, tr = mine.trail;
+      let ax = me.x, az = me.z, rem = SP, ji = 1, i = tr.length - 1;
+      J[0].set(ax, az);
+      while (ji < 8 && i >= 0) {
+        const bx = tr[i].x, bz = tr[i].z, L = Math.hypot(bx - ax, bz - az);
+        if (L >= rem) { const t = rem / L; ax += (bx - ax) * t; az += (bz - az) * t; J[ji++].set(ax, az); rem = SP; }
+        else { rem -= L; ax = bx; az = bz; i--; }
+      }
+      let dx = -Math.cos(mine.a), dz = -Math.sin(mine.a);
+      if (ji >= 2) {
+        const lx = J[ji - 1].x - J[ji - 2].x, lz = J[ji - 1].y - J[ji - 2].y, l = Math.hypot(lx, lz);
+        if (l > 1e-3) { dx = lx / l; dz = lz / l; }
+      }
+      for (; ji < 8; ji++) J[ji].set(J[ji - 1].x + dx * SP, J[ji - 1].y + dz * SP);
+    }
+    // tremors: smooth each id between server updates, fade in/out over ~0.2 s
+    const TM = H.trem, list = myRole === 1 && Array.isArray(ctx.tremors) ? ctx.tremors : null;
+    for (const o of TM.values()) o.live = false;
+    if (list) for (const t of list) {
+      if (!t || !Number.isFinite(t.x) || !Number.isFinite(t.y)) continue;
+      let o = TM.get(t.id);
+      if (!o) { o = { x: t.x, z: t.y, s: 0, a: 0, tx: 0, tz: 0, ts: 0, live: false }; TM.set(t.id, o); }
+      o.tx = t.x; o.tz = t.y; o.ts = Math.max(0, Math.min(1, +t.s || 0)); o.live = true;
+    }
+    const kp = 1 - Math.exp(-dt * 9), U = TREM.value;
+    let ti = 0;
+    for (const [id, o] of TM) {
+      o.x += (o.tx - o.x) * kp; o.z += (o.tz - o.z) * kp; o.s += (o.ts - o.s) * kp;
+      o.a = Math.max(0, Math.min(1, o.a + (o.live ? dt : -dt) / 0.2));
+      if (!o.live && o.a <= 0) { TM.delete(id); continue; }
+      if (ti < MAX_TREM) U[ti++].set(o.x, o.z, o.s, o.a * B);
+    }
+    for (; ti < MAX_TREM; ti++) U[ti].w = 0;
+  }
+
+  // ---- light pillars: loud ripples ping a short vertical beam so they read from far away
+  pillarPing(x, z, s) {
+    const L = this.pillarList;
+    let p = L.find(o => o.t >= o.life);
+    if (!p) { if (L.length >= 12) return; p = { x: 0, z: 0, s: 0, t: 0, life: 1 }; L.push(p); }
+    p.x = x; p.z = z; p.s = s; p.t = 0; p.life = 0.9 + s * 0.4; p.y = this.groundY(x, z);
+  }
+
+  updatePillars(dt) {
+    const M = this.pillars, dummy = this.dummy, col = this.tmpCol, B = this.blindV;
+    let n = 0;
+    for (const p of this.pillarList) {
+      if (p.t >= p.life) continue;
+      p.t += dt;
+      const u = Math.min(1, p.t / p.life);
+      if (u >= 1 || B < 0.05) continue;
+      const rise = 1 - Math.pow(1 - Math.min(1, p.t / 0.18), 3);
+      dummy.position.set(p.x, p.y - 4, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(5 + 5 * u, (140 + 120 * p.s) * rise, 5 + 5 * u);
+      dummy.updateMatrix();
+      M.setMatrixAt(n, dummy.matrix);
+      const e = Math.pow(1 - u, 1.6) * p.s * B * 2.2;
+      M.setColorAt(n++, col.setRGB(1.9 * e, 0.8 * e, 0.3 * e));
+    }
+    M.count = n;
+    if (n) {
+      M.instanceMatrix.clearUpdateRanges(); M.instanceMatrix.addUpdateRange(0, n * 16); M.instanceMatrix.needsUpdate = true;
+      M.instanceColor.clearUpdateRanges(); M.instanceColor.addUpdateRange(0, n * 3); M.instanceColor.needsUpdate = true;
     }
   }
 
@@ -1828,6 +2144,7 @@ export class Renderer {
       const lamp = new THREE.Mesh(this.geo.flareCore || (this.geo.flareCore = new THREE.IcosahedronGeometry(4.5, 2)), this.mat.thLamp);
       lamp.scale.setScalar(0.5); lamp.position.y = 36;
       post.castShadow = head.castShadow = true;
+      post.customDepthMaterial = head.customDepthMaterial = this.depthMat.front;
       grp.add(post, feet, head, lamp);
       this.scene.add(grp);
       grp.scale.setScalar(1.7);
@@ -1941,7 +2258,8 @@ export class Renderer {
       if (last && Math.hypot(last.x - b.x, last.z - b.y) > 600) tr.length = 0;
       if (!out && !windup && (!last || Math.hypot(last.x - b.x, last.z - b.y) > 14)) tr.push({ x: b.x, z: b.y, t: T });
       // windup crack (unless a warn() crack already marks this spot)
-      const crackNear = this.cracks.some(c => c.on && (c.x - b.x) ** 2 + (c.z - b.y) ** 2 < 70 * 70);
+      let crackNear = blindView && fx.mine;      // our own windup is drawn by the closing reach ring
+      for (let ci = 0; ci < this.cracks.length && !crackNear; ci++) { const c = this.cracks[ci]; crackNear = c.on && (c.x - b.x) ** 2 + (c.z - b.y) ** 2 < 70 * 70; }
       if (windup && !crackNear) {
         if (!fx.disc) fx.disc = this.takeDisc();
         this.placeDisc(fx.disc, b.x, b.y);
@@ -1974,15 +2292,16 @@ export class Renderer {
       const mine = fx.mine;
       for (const pt of fx.trail) {
         if (mc >= 300 || gc >= 590) break;
-        const age = (T - pt.t) / 2.6, s = (mine ? 24 : 19) * (1 - age * 0.75);
-        dummy.position.set(pt.x, this.heightAt(pt.x, pt.z) - s * 0.55, pt.z);
+        const age = (T - pt.t) / 2.6, s = (mine ? 20 : 19) * (1 - age * 0.75);
+        const ph = pt.h === undefined ? (pt.h = this.heightAt(pt.x, pt.z)) : pt.h;
+        dummy.position.set(pt.x, ph - s * 0.55, pt.z);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(s, s * 0.6, s); dummy.updateMatrix();
         this.mounds.setMatrixAt(mc++, dummy.matrix);
-        dummy.position.y = this.heightAt(pt.x, pt.z) + 1.5;
+        dummy.position.y = ph + 1.5;
         dummy.scale.setScalar(s * 3.2); dummy.updateMatrix();
         G.setMatrixAt(gc, dummy.matrix);
         const e = (1 - age) * (1 - age) * B;
-        if (mine) col.setRGB(1.1 * e, 0.36 * e, 0.12 * e); else col.setRGB(0.75 * e, 0.16 * e, 0.07 * e);
+        if (mine) col.setRGB(0.05 * e, 0.16 * e, 0.2 * e); else col.setRGB(0.4 * e, 0.16 * e, 0.75 * e);
         G.setColorAt(gc++, col);
       }
       if (gc >= 596) continue;
@@ -1990,27 +2309,22 @@ export class Renderer {
       const beat = 0.85 + 0.15 * Math.pow(Math.max(0, Math.sin(T * (mine ? 5.5 : 4) + id)), 6) * 2;
       dummy.position.set(fx.x, gy, fx.z);
       dummy.rotation.set(0, -fx.a, 0);
-      dummy.scale.set((mine ? 150 : 115) * beat, 1, (mine ? 95 : 72) * beat); dummy.updateMatrix();
+      dummy.scale.set((mine ? 120 : 115) * beat, 1, (mine ? 120 : 72) * beat); dummy.updateMatrix();
       G.setMatrixAt(gc, dummy.matrix);
-      if (fx.crown) col.setRGB(1.6, 1.0, 0.25); else if (mine) col.setRGB(2.0, 0.7, 0.3); else col.setRGB(1.3, 0.3, 0.12);
+      // pack mates: violet glows (crown: gold), prey is warm red; you: a cool halo under the painted body
+      if (mine) col.setRGB(0.08, 0.24, 0.3); else if (fx.crown) col.setRGB(1.6, 1.0, 0.25); else col.setRGB(0.8, 0.32, 1.5);
       G.setColorAt(gc++, col.multiplyScalar(B));
-      dummy.scale.set(mine ? 60 : 42, 1, mine ? 40 : 28); dummy.updateMatrix();
+      if (mine) continue;
+      dummy.scale.set(42, 1, 28); dummy.updateMatrix();
       G.setMatrixAt(gc, dummy.matrix);
-      col.setRGB(mine ? 3.2 : 2.0, mine ? 1.7 : 0.6, mine ? 0.9 : 0.3).multiplyScalar(B * beat);
+      if (fx.crown) col.setRGB(2.4, 1.5, 0.4); else col.setRGB(1.3, 0.55, 2.2);
+      col.multiplyScalar(B * beat);
       G.setColorAt(gc++, col);
-      // own reach: the eruption radius as a faint ring of embers
-      if (mine && gc < 598) {
-        dummy.rotation.set(0, T * 0.3, 0);
-        dummy.scale.setScalar(ERUPT_R * 2.4); dummy.updateMatrix();
-        G.setMatrixAt(gc, dummy.matrix);
-        G.setColorAt(gc++, col.setRGB(0.12, 0.05, 0.03).multiplyScalar(B));
-      }
     }
     this.mounds.count = mc;
-    this.mounds.instanceMatrix.needsUpdate = true;
     G.count = gc;
-    G.instanceMatrix.needsUpdate = true;
-    if (G.instanceColor) G.instanceColor.needsUpdate = true;
+    dirty(this.mounds, mc, false);
+    dirty(G, gc, true);
   }
 
   makeDisc() {
@@ -2096,7 +2410,11 @@ export class Renderer {
     }
     worm.add(teeth);
     worm.add(new THREE.Mesh(this.geo.wormThroat, this.mat.maw));
-    worm.traverse(o => { if (o.isMesh) { o.castShadow = true; o.layers.enable(1); } });
+    worm.traverse(o => {
+      if (!o.isMesh) return;
+      o.castShadow = true; o.layers.enable(1);
+      o.customDepthMaterial = o.isInstancedMesh ? this.depthMat.teeth : o.material.side === THREE.DoubleSide ? this.depthMat.dbl : this.depthMat.front;
+    });
     worm.visible = false;
     this.scene.add(worm);
     return worm;
@@ -2122,8 +2440,10 @@ export class Renderer {
       v.set(s.x, lift, s.z).project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > 1.2 || Math.abs(v.y) > 1.2) { if (el.style.display !== 'none') el.style.display = 'none'; continue; }
       if (el.style.display) el.style.display = '';
-      el.style.opacity = role === 1 ? '0.75' : '';
-      el.style.transform = `translate(-50%, -100%) translate(${((v.x * 0.5 + 0.5) * innerWidth) | 0}px, ${((-v.y * 0.5 + 0.5) * innerHeight) | 0}px)`;
+      const op = role === 1 ? '0.75' : '';
+      if (el._op !== op) { el._op = op; el.style.opacity = op; }
+      const lx = ((v.x * 0.5 + 0.5) * innerWidth) | 0, ly = ((-v.y * 0.5 + 0.5) * innerHeight) | 0;
+      if (el._lx !== lx || el._ly !== ly) { el._lx = lx; el._ly = ly; el.style.transform = `translate(-50%, -100%) translate(${lx}px, ${ly}px)`; }
     }
     for (const [id, el] of this.labels) if (!seen.has(id)) { el.remove(); this.labels.delete(id); }
   }
@@ -2139,7 +2459,7 @@ export class Renderer {
     const r = this.renderer;
     // 1. sun depth for volumetrics (every frame on Ultra, every other frame otherwise)
     const every = this.P.lightEvery;
-    if (this.P.vol > 0 && every && (this.frameNo % every === 0 || !this.lightReady)) {
+    if (this.volActive && every && (this.frameNo % every === 0 || !this.lightReady)) {
       this.lightReady = true;
       this.scene.overrideMaterial = this.depthOnly;
       const bg = this.scene.background; this.scene.background = null;
@@ -2150,12 +2470,12 @@ export class Renderer {
       this.scene.background = bg;
     }
     // 2. main scene (the reflector renders its mirror pass during this)
-    r.shadowMap.needsUpdate = this.P.shadow > 0;
+    r.shadowMap.needsUpdate = this.P.shadow > 0 && !this.shadowFrozen;
     r.setRenderTarget(this.sceneRT);
     r.clear();
     r.render(this.scene, this.camera);
     // 3. volumetric light, reduced resolution
-    if (this.P.vol > 0) {
+    if (this.volActive) {
     const u = this.volMat.uniforms;
     u.uProjInv.value.copy(this.camera.projectionMatrixInverse);
     u.uViewInv.value.copy(this.camera.matrixWorld);

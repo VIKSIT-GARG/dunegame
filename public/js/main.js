@@ -11,7 +11,7 @@ const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae'
 const DEMO_SEED = 0x5a1d;
 const SIM = window.SSSim;
 // rule constants mirrored from docs/hunger-spec.md (HUD only; the server is authoritative)
-const RULES = { DASH_COST: 18, DASH_CD: 2.5, ERUPT_CD: 2.2, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
+const RULES = { DASH_COST: 18, DASH_CD: 2.5, ERUPT_CD: 2.2, ERUPT_R: 92, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
 const NOISE = { cruise: 0.25, boost: 0.7, dash: 1.0, pick: 0.6, pickBig: 0.9, flare: 1.0, empty: 0.1 };
 
 // ---------- settings (persisted)
@@ -402,8 +402,21 @@ function huntMoment(role) {
   if (role === 1) { moment('hunger', roundLabel(), 'You are the Hunger', 'Follow the ripples. Click or Space to erupt.', 3.6, 2); sfx.hungerRise(); }
   else { moment('skim', 'You are a skimmer', 'Stay quiet. Stay fueled.', 'It hunts by sound. Glass halves your noise.', 3.4, 2); sfx.tick(true); }
 }
+function showCoach() {
+  const n = Number(localStorage.getItem('hunger_coach') || 0);
+  if (n >= 3) return;
+  localStorage.setItem('hunger_coach', String(n + 1));
+  const el = $('coach');
+  el.classList.remove('hidden', 'fade');
+  clearTimeout(showCoach.t1); clearTimeout(showCoach.t2);
+  showCoach.t1 = setTimeout(() => el.classList.add('fade'), 9000);
+  showCoach.t2 = setTimeout(() => el.classList.add('hidden'), 9700);
+}
+function hideCoach() { $('coach').classList.add('fade'); setTimeout(() => $('coach').classList.add('hidden'), 700); }
 function onRoleChange(prev, role, m) {
   const now = performance.now() / 1000;
+  if (role === 1 && m && m.ph === 'hunt') showCoach();
+  if (role === 0) $('coach').classList.add('hidden');
   // hunters chosen at the end of drop may switch a tick after the phase does
   if (role === 1 && now - G.huntAt < 1.5 && now - G.eatenAt > 2) huntMoment(1);
   if (role === 0) { G.blindUntil = 0; $('blindOut').classList.add('hidden'); }
@@ -487,7 +500,31 @@ const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th'
 // ---------- HUD (per state message)
 const fmt = t => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
 $('noiseSegs').innerHTML = '<i></i>'.repeat(10);
+let liveKey = '';
+const liveLast = new Map();
+function updateLive() {
+  const rows = rosterRows();
+  if (!rows.length) return;
+  const meIdx = rows.findIndex(p => p.id === myId);
+  const show = rows.slice(0, 5).map((p, i) => [p, i]);
+  if (meIdx >= 5) show.push(null, [rows[meIdx], meIdx]);
+  const key = show.map(r => r ? `${r[0].id}:${r[0].score}:${roleOf(r[0].id)}:${r[1]}` : '-').join('|');
+  if (key === liveKey) return;
+  liveKey = key;
+  $('liveRank').textContent = meIdx >= 0 ? `you are #${meIdx + 1} of ${rows.length}` : '';
+  $('liveList').innerHTML = show.map(r => {
+    if (!r) return '<li class="gap">⋯</li>';
+    const [p, i] = r, h = roleOf(p.id) === 1;
+    const bump = liveLast.has(p.id) && liveLast.get(p.id) < p.score;
+    liveLast.set(p.id, p.score);
+    return `<li class="${p.id === myId ? 'me' : ''}"><span class="rk">${i + 1}</span><span class="dt" style="background:${p.color || '#fff'}"></span>` +
+      `<span class="nm${h ? ' h' : ''}">${esc(p.name || '?')}${p.crown ? ' ♛' : ''}</span><span class="ic">${p.eats ? `ate ${p.eats}` : h ? 'hunger' : ''}</span>` +
+      `<span class="sc${bump ? ' bump' : ''}">${p.score}</span></li>`;
+  }).join('');
+}
+
 function updateHud() {
+  updateLive();
   const s = latest;
   if (!s || current !== 'game') return;
   const me = s.me || {}, role = me.role | 0, alive = me.alive !== false;
@@ -683,7 +720,7 @@ const input = { a: 0, b: false, dash: false, flare: false, thump: false, erupt: 
 let mouseX = innerWidth / 2, mouseY = innerHeight / 3, mouseDown = false, spaceDown = false, touchBoost = false;
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
 const burrowing = () => G.role === 1;
-addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
+addEventListener('mousemove', e => { if (Math.abs(e.clientX - mouseX) + Math.abs(e.clientY - mouseY) > 3) steer = 'mouse'; mouseX = e.clientX; mouseY = e.clientY; });
 $('game').addEventListener('mousedown', e => {
   if (e.button === 2) { if (burrowing()) input.erupt = true; else input.dash = true; }
   else { mouseDown = true; if (burrowing()) input.erupt = true; }
@@ -702,11 +739,25 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyQ') input.thump = true;
   if (e.code === 'KeyE' && burrowing()) input.erupt = true;
 });
-addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false); });
+addEventListener('keyup', e => {
+  if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false);
+  if (DIRS[e.code]) keysDown.delete(e.code);
+});
+// keyboard steering: WASD or arrows point the way on screen (W/Up = up the screen). Mouse movement
+// takes over again as soon as the mouse moves.
+const DIRS = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
+const keysDown = new Set();
+let steer = 'mouse';
+addEventListener('keydown', e => {
+  if (current !== 'game' || typing() || !DIRS[e.code]) return;
+  e.preventDefault(); keysDown.add(e.code); steer = 'keys';
+});
+addEventListener('blur', () => keysDown.clear());
 $('abDash').addEventListener('click', () => input.dash = true);
 $('abFlare').addEventListener('click', () => input.flare = true);
 $('abThump').addEventListener('click', () => input.thump = true);
 $('abErupt').addEventListener('click', () => input.erupt = true);
+setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
 const touch = e => {
   e.preventDefault();
   if (e.touches.length) { mouseX = e.touches[0].clientX; mouseY = e.touches[0].clientY; }
@@ -718,11 +769,87 @@ for (const t of ['touchstart', 'touchmove', 'touchend']) $('game').addEventListe
 const aimHit = {};
 function updateAim() {
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
-  const hit = renderer.screenToGround(mouseX, mouseY, aimHit);
   const m = myPos();
-  if (!m || !hit) return;
+  if (!m) return;
+  if (steer === 'keys') {
+    let kx = 0, ky = 0;
+    for (const c of keysDown) { kx += DIRS[c][0]; ky += DIRS[c][1]; }
+    if (!kx && !ky) return;                            // keys released: keep heading
+    // turn the screen direction into a ground direction through the camera
+    const c = renderer.toScreen(m.x, m.y, 0);
+    if (!c) return;
+    const n = Math.hypot(kx, ky), t = renderer.screenToGround(c.x + kx / n * 200, c.y + ky / n * 200, aimHit);
+    if (t) input.a = Math.atan2(t.y - m.y, t.x - m.x);
+    return;
+  }
+  const hit = renderer.screenToGround(mouseX, mouseY, aimHit);
+  if (!hit) return;
   // aim from the predicted position, so steering responds on the very next frame
   if (Math.hypot(hit.x - m.x, hit.y - m.y) > 6) input.a = Math.atan2(hit.y - m.y, hit.x - m.x);
+}
+
+// ---------- worm senses
+const noTremors = [];
+function wormSense(players) {
+  const me = latest && latest.me;
+  if (G.role !== 1 || !me || !me.tr || !me.alive) { $('strike').classList.add('hidden'); return { tremors: noTremors, inRange: false }; }
+  const m = myPos() || me;
+  let inRange = false;
+  const tremors = me.tr.map(t => {
+    const d = Math.hypot(t[1] - m.x, t[2] - m.y);
+    if (d < RULES.ERUPT_R - 8) inRange = true;
+    return { id: t[0], x: t[1], y: t[2], s: t[3] / 9 };
+  });
+  const ready = inRange && (me.ecd || 0) <= 0 && (me.stun || 0) <= 0 && latest.ph === 'hunt';
+  $('strike').classList.toggle('hidden', !ready);
+  if (ready && !G.strikeCued) { G.strikeCued = true; sfx.tick && sfx.tick(false); }
+  if (!inRange) G.strikeCued = false;
+  return { tremors, inRange };
+}
+
+// arrows at the screen edge toward noise you can't see yet (worm only)
+const radar = $('radar'), rctx = radar.getContext('2d');
+function drawRadar(now) {
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
+  rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  rctx.clearRect(0, 0, W, H);
+  if (G.role !== 1 || !latest || latest.ph !== 'hunt') return;
+  const m = myPos(); if (!m) return;
+  const c = renderer.toScreen(m.x, m.y, 0); if (!c) return;
+  // strongest recent noise per direction sector, so a crowd doesn't become an arrow wall
+  const best = new Map();
+  for (const r of G.ripples) {
+    const age = now - r.t; if (age > 1.6) continue;
+    const p = renderer.toScreen(r.x, r.y, 0);
+    if (p && p.x > 36 && p.x < W - 36 && p.y > 110 && p.y < H - 110) continue;   // on screen: the ring shows it
+    const ang = Math.atan2(r.y - m.y, r.x - m.x);
+    const sec = Math.round(ang / (Math.PI / 8));
+    const w = r.s * (1 - age / 1.6);
+    const prev = best.get(sec);
+    if (!prev || prev.w < w) best.set(sec, { r, w, d: Math.hypot(r.x - m.x, r.y - m.y) });
+  }
+  // keep the arrows inside a frame clear of the top banner, bottom HUD and minimap
+  const L = 36, T = 130, Rr = W - 36, B = H - 150;
+  for (const { r, w, d } of [...best.values()].sort((x, y) => y.w - x.w).slice(0, 3)) {
+    // direction on screen: project a point a little way toward the ripple
+    const k = Math.min(1, 300 / Math.max(1, d));
+    const q = renderer.toScreen(m.x + (r.x - m.x) * k, m.y + (r.y - m.y) * k, 0);
+    if (!q) continue;
+    let dx = q.x - c.x, dy = q.y - c.y; const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+    // walk from the centre to the screen edge
+    const tx = dx > 0 ? (Rr - c.x) / dx : dx < 0 ? (L - c.x) / dx : Infinity;
+    const ty = dy > 0 ? (B - c.y) / dy : dy < 0 ? (T - c.y) / dy : Infinity;
+    const t = Math.min(tx, ty), x = c.x + dx * t, y = c.y + dy * t;
+    const size = 9 + w * 10, a = 0.35 + w * 0.65;
+    rctx.save(); rctx.translate(x, y); rctx.rotate(Math.atan2(dy, dx));
+    rctx.fillStyle = `rgba(120,235,240,${a.toFixed(2)})`;
+    rctx.shadowColor = 'rgba(120,235,240,0.8)'; rctx.shadowBlur = 10;
+    rctx.beginPath(); rctx.moveTo(size, 0); rctx.lineTo(-size * 0.7, size * 0.75); rctx.lineTo(-size * 0.35, 0); rctx.lineTo(-size * 0.7, -size * 0.75); rctx.closePath(); rctx.fill();
+    rctx.restore();
+    rctx.fillStyle = `rgba(200,245,245,${(a * 0.8).toFixed(2)})`; rctx.font = '600 11px system-ui, sans-serif'; rctx.textAlign = 'center';
+    rctx.fillText(`${Math.round(d / 10) * 10}`, x - dx * 22, y - dy * 22 + 4);
+  }
 }
 
 // ---------- main loop
@@ -769,7 +896,10 @@ function frame(now) {
         const target = players.find(p => p.role === 0) || players[0];
         if (target) follow = { x: target.x, y: target.y };
       }
-      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, rippleTick: G.rpTick, follow });
+      const worm = wormSense(players);
+      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, rippleTick: G.rpTick, follow,
+        tremors: worm.tremors, eruptR: RULES.ERUPT_R, inRange: worm.inRange, windup: (latest && latest.me && latest.me.windup) || 0 });
+      drawRadar(tsec);
       drawMinimap(players, tsec);
       // blinded countdown
       const bl = G.blindUntil - tsec;

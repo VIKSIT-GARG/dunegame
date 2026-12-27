@@ -388,10 +388,22 @@ test('lag burst trimming keeps flare, thumper, dash and erupt presses', () => {
   room.queueInput(a.id, { s: 2, a: 0, f: true });
   room.queueInput(a.id, { s: 3, a: 0, h: true });
   room.queueInput(a.id, { s: 4, a: 0, e: true });
-  for (let i = 5; i <= 12; i++) room.queueInput(a.id, { s: i, a: 0 });
-  assert.ok(a.queue.length <= 8);
+  for (let i = 5; i <= 24; i++) room.queueInput(a.id, { s: i, a: 0 });
+  assert.ok(a.queue.length <= 20);
   const q = a.queue[0];
   assert.ok(q.d && q.f && q.h && q.e);
+});
+
+test('a small input backlog is worked off without dropping inputs, and acks every seq', () => {
+  const room = quietRoom();
+  const [a] = addHumans(room, 2);
+  room.start(room.host);
+  for (let i = 1; i <= 6; i++) room.queueInput(a.id, { s: i, a: 0 });
+  room.step(DT); assert.strictEqual(a.ack, 2);           // backlog > 2: two steps this tick
+  room.step(DT); assert.strictEqual(a.ack, 4);
+  room.step(DT); assert.strictEqual(a.ack, 5);           // back to one per tick
+  room.step(DT); assert.strictEqual(a.ack, 6);
+  const x = a.x; room.step(DT); assert.strictEqual(a.x, x);  // no input yet: hold, don't run ahead
 });
 
 T('a full simulated match with bots runs without errors and bots play both roles', () => {
@@ -445,4 +457,22 @@ T('prediction replay matches the server exactly over 90 ticks (burrower)', () =>
 
 test('same room code always produces the same map', () => {
   assert.deepStrictEqual(new Room('X1', { mode: 'party' }).map, new Room('X1', { mode: 'party' }).map);
+});
+
+T('a burrower feels skimmers close above it, but not on glass or while blinded', () => {
+  const room = quietRoom();
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  const hunter = burrowers(room)[0];
+  const [near, far] = [a, b, c].filter(p => p !== hunter);
+  place(hunter, 1500, 1500); place(near, 1500 + 120, 1500); place(far, 1500 + 600, 1500);
+  let tr = room.privateState(hunter.id).tr;
+  assert.strictEqual(tr.length, 1);
+  assert.strictEqual(tr[0][0], near.id);
+  assert.ok(Math.abs(tr[0][1] - near.x) <= C.SENSE_WOBBLE + 1 && tr[0][3] >= 3);
+  assert.strictEqual(room.privateState(near.id).tr, undefined);   // skimmers get nothing
+  place(near, 600 + 50, 600); place(hunter, 600 + 200 + K.BURROW_RADIUS + 10, 600);
+  assert.strictEqual(room.privateState(hunter.id).tr.length, 0);   // on glass: silent
+  place(near, hunter.x + 60, hunter.y + 200); hunter.blindT = 2;
+  assert.strictEqual(room.privateState(hunter.id).tr.length, 0);   // blinded: nothing
 });
