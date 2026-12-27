@@ -46,7 +46,7 @@ kbd { font: 600 11px var(--body); padding: 1px 5px; border-radius: 4px; border: 
 #name:focus { border-color: var(--glass); }
 
 .pickers { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-.swatches { display: flex; gap: 6px; flex-wrap: wrap; max-width: 220px; }
+.swatches { display: grid; gap: 6px; grid-template-columns: repeat(6, 24px); }
 .swatches button { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; }
 .swatches button[aria-checked=true] { border-color: var(--bone); box-shadow: 0 0 0 2px var(--dusk); }
 .hulls { display: flex; gap: 6px; }
@@ -423,4 +423,26 @@ dialog form { margin-top: 16px; }
   #racePanel b { display: inline; font-size: 12px; }
   #raceMessage { font-size: 12px; padding: 8px; }
   #retryRun kbd { display: none; }
+}
+
+/* Selected hull */
+#menu { background: linear-gradient(90deg,#131224ef 0%,#151326dc 65%,transparent); }
+#hullPerk { color: var(--glass); font-weight: 600; }
+#hangar {
+  position: fixed; left: 420px; right: 0; top: 48%; transform: translateY(-50%);
+  display: grid; justify-items: center; pointer-events: none;
+}
+#craft { width: min(100%, 830px, 106vh); overflow: visible; }
+#craft .ship { filter: drop-shadow(-8px 18px 10px #180e29aa); }
+#craft:not([data-hull="0"]) .dart, #craft:not([data-hull="1"]) .manta, #craft:not([data-hull="2"]) .needle { display: none; }
+.shipName { text-align: center; text-shadow: 0 2px 12px #170e28; }
+.shipName span { display: block; text-transform: uppercase; font-size: 12px; letter-spacing: .24em; font-weight: 700; }
+.shipName strong { font: 700 48px/1.1 var(--condensed); }
+@media (max-width: 800px) {
+  #hangar { display: none; }
+  #menu { background: #151326e0; }
+}
+@media (max-width: 390px) {
+  .wordmark { font-size: 52px; }
+  #menu { gap: 10px; }
 }

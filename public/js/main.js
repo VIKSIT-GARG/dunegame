@@ -73,7 +73,18 @@ function guessQuality() {
 // ---------- menu: name, colour, hull
 $('name').value = prefs.name;
 $('colors').innerHTML = COLORS.map(c => `<button role="radio" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('');
+const perks = [
+  'Dash recharges in 2 seconds',
+  'Collect crystals from 50% farther away',
+  'Make 36% less noise while boosting',
+];
+if (!SIM.HULLS[prefs.hull]) prefs.hull = 0;
 function syncPickers() {
+  const i = prefs.hull;
+  $('craft').style.color = prefs.color;
+  $('craft').dataset.hull = i;
+  $('shipTitle').textContent = SIM.HULLS[i].name;
+  $('hullPerk').textContent = SIM.HULLS[i].name + ' · ' + perks[i];
   for (const b of $('colors').children) b.setAttribute('aria-checked', b.dataset.c === prefs.color);
   for (const b of $('hulls').children) b.setAttribute('aria-checked', Number(b.dataset.hull) === prefs.hull);
 }
@@ -611,7 +622,7 @@ function updateHud() {
     const fuel = net.pred ? net.pred.fuel : me.fuel || 0;
     setFuel(fuel);
     const dashOk = (me.dcd || 0) <= 0 && fuel >= RULES.DASH_COST && (hunt || drop);
-    setCooldown($('abDash'), me.dcd || 0, RULES.DASH_CD, !dashOk && (me.dcd || 0) <= 0);
+    setCooldown($('abDash'), me.dcd || 0, SIM.HULLS[prefs.hull].dashCD || RULES.DASH_CD, !dashOk && (me.dcd || 0) <= 0);
     setCharges($('abFlare'), me.flares | 0, hunt);
     const thumpers = me.thumpers | 0;
     const sabotage = lobbyState ? !!lobbyState.settings.sabotage : G.maxThumpers > 0 || thumpers > 0;
@@ -672,7 +683,7 @@ function updateNoise(dt, now) {
   if (p.dashT > 0 && G.prevDashT <= 0) { G.dashNoise = now + 0.4; sfx.dash(); }
   G.prevDashT = p.dashT;
   // local estimate reacts on the same frame; the server's me.noise (when sent) is the truth
-  let n = p.fuel <= 0 ? NOISE.empty : net.boosting ? NOISE.boost : NOISE.cruise;
+  let n = p.fuel <= 0 ? NOISE.empty : net.boosting ? (SIM.HULLS[prefs.hull].boostNoise || NOISE.boost) : NOISE.cruise;
   if (now < G.dashNoise) n = Math.max(n, NOISE.dash);
   if (now < G.pickNoise) n = Math.max(n, G.pickNoiseV);
   if (now < G.flareNoise) n = Math.max(n, NOISE.flare);

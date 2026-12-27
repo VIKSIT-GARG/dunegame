@@ -580,3 +580,33 @@ T('Play Now hands off an available skimmer, never a hunter or a late spectator s
   room.lastLight = 1;
   assert.strictEqual(room.openSkimmer(), null);
 });
+
+T('only Manta collects crystals at 40 units, and only Dart has a two-second dash', () => {
+  const room = quietRoom();
+  const pilots = [0, 1, 2].map(hull => room.addPlayer('pilot', false, { hull }));
+  room.start(room.host);
+  room.shards.clear();
+  pilots.forEach((p, i) => {
+    place(p, 1200 + 200 * i, 1200);
+    room.spawnShard(p.x + 40, p.y, false);
+  });
+  room.step(DT);
+  assert.deepStrictEqual(pilots.map(p => p.charge), [0, 1, 0]);
+  for (const p of pilots) room.tryDash(p);
+  assert.deepStrictEqual(pilots.map(p => p.dcd), [2, 2.5, 2.5]);
+});
+
+T('Needle suppresses engine noise during boost only and unknown hulls fall back to Dart', () => {
+  const room = quietRoom();
+  const pilots = [-1, 1.5, 2].map(hull => room.addPlayer('pilot', false, { hull }));
+  assert.deepStrictEqual(pilots.map(p => p.hull), [0, 0, 2]);
+  room.start(room.host);
+  for (const p of pilots) {
+    place(p, 1200, 1200);
+    assert.strictEqual(room.noiseOf(p), C.NOISE_CRUISE);
+    p.boosting = true;
+    assert.strictEqual(room.noiseOf(p), p.hull === 2 ? 0.45 : C.NOISE_BOOST);
+    room.tryDash(p);
+    assert.strictEqual(room.noiseOf(p), C.NOISE_DASH);
+  }
+});

@@ -39,6 +39,13 @@
     KNOCK_DECAY: 5,
   };
 
+  // Multiplayer equipment. Glass Run uses the base rules for every hull.
+  const HULLS = [
+    { name: 'Dart', dashCD: 2 },
+    { name: 'Manta', scoop: 1.5 },
+    { name: 'Needle', boostNoise: 0.45 },
+  ];
+
   const ROLE = { SKIMMER: 0, BURROWER: 1 };
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   function angleDiff(a, b) {
@@ -111,8 +118,8 @@
 
   // p: { role, x, y, angle, fuel, dashT, stun, vx, vy, crown, dusk }
   // input: { a: target angle, b: boost held, brake: air brake held }
-  // Moves the player one tick. Returns { boosting, moving }. Fuel is spent here so
-  // prediction matches; pickups, dash costs and noise are server-only.
+  // Moves the player one tick. Returns { boosting, braking?, moving }. Fuel is spent here so
+  // prediction matches. launchDash handles dash cost. Pickups and noise are server-only.
   function stepPlayer(p, input, dt, map) {
     const out = { boosting: false, moving: true };
     if (p.stun > 0) {                     // burrower winding up / stuck after a miss
@@ -155,5 +162,5 @@
     return out;
   }
 
-  return { K, ROLE, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, launchDash, stepPlayer };
+  return { K, ROLE, HULLS, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, launchDash, stepPlayer };
 });

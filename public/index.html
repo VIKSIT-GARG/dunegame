@@ -20,6 +20,55 @@
 
 <!-- ============ main menu ============ -->
 <main id="menu" class="column">
+  <aside id="hangar" aria-hidden="true">
+    <svg id="craft" viewBox="0 0 640 450">
+      <defs>
+        <linearGradient id="shell" x2="0" y2="1">
+          <stop stop-color="white" stop-opacity=".68"/><stop offset=".4" stop-color="white" stop-opacity=".08"/>
+          <stop offset=".52" stop-color="#130e25" stop-opacity=".32"/><stop offset="1" stop-color="#0e0a21" stop-opacity=".8"/>
+        </linearGradient>
+        <linearGradient id="canopy" x2=".2" y2="1">
+          <stop stop-color="#edffff"/><stop offset=".3" stop-color="#67c4d3"/><stop offset=".38" stop-color="#285574"/>
+          <stop offset="1" stop-color="#16142c"/>
+        </linearGradient>
+        <linearGradient id="exhaust"><stop stop-color="#4ddbe9" stop-opacity="0"/><stop offset=".75" stop-color="#4ddbe9"/><stop offset="1" stop-color="white"/></linearGradient>
+        <path id="dartWing" d="M193 86L318 112 516 195 484 220 516 245 318 328 193 354 245 279 190 220 245 161Z"/>
+        <path id="mantaWing" d="M165 36Q296 57 383 118L501 199 501 241 383 322Q296 383 165 404L204 370 247 261 211 220 247 179 204 70Z"/>
+        <path id="needleWing" d="M142 130L371 155 557 207 557 233 371 285 142 310 244 246 244 194Z"/>
+        <g id="thruster">
+          <path fill="url(#exhaust)" d="M6 5L-211 0 6 -5Z"/>
+          <path fill="#141629" stroke="#888898" stroke-width="2" d="M-8 -11L17 -19 101 -12 131 0 101 12 17 19 -8 11Z"/>
+          <path fill="currentColor" d="M19 -16L111 -9 159 0 111 9 19 16 34 0Z"/>
+          <path fill="url(#shell)" d="M19 -16L111 -9 159 0 111 9 19 16 34 0Z"/>
+          <rect x="-10" y="-10" width="5" height="20" rx="2" fill="#99fff7"/>
+          <path fill="none" stroke="#9af8ff" stroke-width="2" d="M4 -9v18M10 -11v22M16 -13v26"/>
+        </g>
+      </defs>
+      <g fill="none" stroke="#fff0d0" opacity=".6">
+        <circle cx="340" cy="220" r="194" stroke-dasharray="2 10"/>
+        <circle cx="340" cy="220" r="183" stroke-dasharray="82 14" opacity=".4"/>
+        <path d="M340 10v32m0 356v32M112 220h50m356 0h50"/>
+      </g>
+      <g transform="rotate(-18 340 220)" class="ship">
+        <g fill="currentColor" stroke="#241c32" stroke-linejoin="round" stroke-width="6">
+          <g class="dart"><use href="#dartWing"/><use href="#dartWing" fill="url(#shell)"/></g>
+          <g class="manta"><use href="#mantaWing"/><use href="#mantaWing" fill="url(#shell)"/></g>
+          <g class="needle"><use href="#needleWing"/><use href="#needleWing" fill="url(#shell)"/></g>
+        </g>
+        <use href="#thruster" x="206" y="164"/><use href="#thruster" x="206" y="276"/>
+        <path fill="#17152a" d="M184 220L230 182 344 150 494 184 583 220 494 256 344 290 230 258Z"/>
+        <path fill="currentColor" d="M204 220L346 157 500 191 574 220 500 249 346 283Z"/>
+        <path fill="url(#shell)" d="M204 220L346 157 500 191 574 220 500 249 346 283Z"/>
+        <path fill="#fff8d5" d="M262 210L355 166 487 192 340 188Z"/>
+        <path fill="#281f35" d="M262 230L355 274 487 248 340 252Z"/>
+        <path fill="#141b30" d="M270 220L385 181 482 202 526 220 482 238 385 259Z"/>
+        <path fill="url(#canopy)" d="M345 220L390 189Q470 198 505 220Q470 242 390 251Z"/>
+        <path fill="none" stroke="#fffad9" stroke-width="5" d="M250 207l19 13-19 13m20-26 19 13-19 13"/>
+        <path fill="#a1fbff" d="M531 212L571 220 531 228Z"/>
+      </g>
+    </svg>
+    <div class="shipName"><span>Selected skimmer</span><strong id="shipTitle"></strong></div>
+  </aside>
   <h1 class="wordmark" aria-label="The Hunger"><span>The</span><span>Hunger</span></h1>
   <p class="tagline">Something under the sand is listening. Skim quietly, stay fueled, and outlast it. If it eats you, you become it.</p>
 
@@ -29,21 +78,21 @@
   </label>
 
   <div class="field">
-    <span>Skimmer</span>
+    <span id="hullPerk" aria-live="polite"></span>
     <div class="pickers">
       <div id="colors" class="swatches" role="radiogroup" aria-label="Colour"></div>
       <div id="hulls" class="hulls" role="radiogroup" aria-label="Hull">
-        <button data-hull="0" aria-label="Dart hull"><svg viewBox="0 0 40 24"><path d="M38 12 Q14 1 4 3 L8 12 L4 21 Q14 23 38 12Z"/></svg></button>
-        <button data-hull="1" aria-label="Manta hull"><svg viewBox="0 0 40 24"><path d="M36 12 Q24 6 16 1 L6 6 L10 12 L6 18 L16 23 Q24 18 36 12Z"/></svg></button>
-        <button data-hull="2" aria-label="Needle hull"><svg viewBox="0 0 40 24"><path d="M39 12 Q16 5 3 6 L6 12 L3 18 Q16 19 39 12Z"/></svg></button>
+        <button role="radio" data-hull="0" aria-label="Dart hull"><svg viewBox="0 0 40 24"><path d="M38 12 Q14 1 4 3 L8 12 L4 21 Q14 23 38 12Z"/></svg></button>
+        <button role="radio" data-hull="1" aria-label="Manta hull"><svg viewBox="0 0 40 24"><path d="M36 12 Q24 6 16 1 L6 6 L10 12 L6 18 L16 23 Q24 18 36 12Z"/></svg></button>
+        <button role="radio" data-hull="2" aria-label="Needle hull"><svg viewBox="0 0 40 24"><path d="M39 12 Q16 5 3 6 L6 12 L3 18 Q16 19 39 12Z"/></svg></button>
       </div>
     </div>
   </div>
 
   <div id="partyInvite" class="invite hidden">You're invited to party <b id="inviteCode"></b></div>
-  <button id="playNow" class="primary">Play now<small>Drop into a hunt with other players. Bots fill empty spots.</small></button>
-  <button id="glassRun" class="secondary"><span>Glass Run</span><em>SOLO</em><small>Race through 9 gates against your best run. No hunters.</small></button>
-  <button id="party" class="secondary">Party<small>Make a private lobby for friends. You choose the rules.</small></button>
+  <button id="playNow" class="primary">Play now<small>Join a hunt with players and bots.</small></button>
+  <button id="glassRun" class="secondary"><span>Glass Run</span><em>SOLO</em><small>Race your ghost through 9 gates.</small></button>
+  <button id="party" class="secondary">Party<small>Invite friends and set your own rules.</small></button>
 
   <nav class="menuLinks">
     <button id="openHowto" class="link">How to play</button>

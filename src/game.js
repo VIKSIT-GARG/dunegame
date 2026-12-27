@@ -275,7 +275,7 @@ class Room {
     let color = prefs.color && COLORS.includes(prefs.color) && !used.has(prefs.color) ? prefs.color : null;
     color = color || COLORS.find(c => !used.has(c)) || pick(COLORS);
     const p = {
-      id: uid(), name: (name || 'Skimmer').slice(0, 16), isBot, color, hull: Number(prefs.hull) % 3 || 0,
+      id: uid(), name: (name || 'Skimmer').slice(0, 16), isBot, color, hull: SIM.HULLS[Number(prefs.hull)] ? Number(prefs.hull) : 0,
       role: ROLE.SKIMMER, x: C.WORLD / 2, y: C.WORLD / 2, angle: 0, vx: 0, vy: 0,
       fuel: K.FUEL_START, dashT: 0, stun: 0, crown: 0, dusk: 0,
       input: { a: 0, b: false }, queue: [], ack: 0,
@@ -326,7 +326,7 @@ class Room {
     const wanted = this.wantedBots();
     for (let i = bots.length; i < wanted; i++) {
       const taken = new Set([...this.players.values()].map(b => b.name));
-      bots.push(this.addPlayer(BOT_NAMES.find(n => !taken.has(n)) || 'Drone', true));
+      bots.push(this.addPlayer(BOT_NAMES.find(n => !taken.has(n)) || 'Drone', true, { hull: bots.length % SIM.HULLS.length }));
     }
     while (bots.length > wanted) { const b = bots.pop(); this.players.delete(b.id); this.rosterDirty = true; }
     for (const b of this.players.values()) if (b.isBot) b.bot.diff = DIFFICULTY[this.settings.difficulty] || DIFFICULTY.normal;
@@ -374,7 +374,7 @@ class Room {
     return best || { x: C.WORLD / 2, y: C.WORLD / 2 };
   }
 
-  // input from a client: { s: seq, a: angle, b: boost, d: dash, f: flare, h: thumper, e: erupt }
+  // input from a client: { s: seq, a: angle, b: boost, brake: air brake, d: dash, f: flare, h: thumper, e: erupt }
   queueInput(id, inp) {
     const p = this.players.get(id);
     if (!p || p.isBot || (this.phase !== 'hunt' && this.phase !== 'drop')) return;
@@ -413,7 +413,7 @@ class Room {
   tryDash(p) {
     if (p.role !== ROLE.SKIMMER || p.dcd > 0 || p.fuel < C.DASH_COST) return;
     SIM.launchDash(p, p.input.a);
-    p.dcd = C.DASH_CD;
+    p.dcd = SIM.HULLS[p.hull].dashCD || C.DASH_CD;
     this.setNoise(p, C.NOISE_DASH, C.NOISE_DASH_T);
   }
 
@@ -738,9 +738,9 @@ class Room {
 
     // Crystals are collectible from the moment they appear, including the drop.
     if (hunt || this.phase === 'drop') {
-      const reach2 = C.PICKUP_REACH ** 2;
       for (const p of this.players.values()) {
         if (!p.alive || p.role !== ROLE.SKIMMER) continue;
+        const reach2 = (C.PICKUP_REACH * (SIM.HULLS[p.hull].scoop || 1)) ** 2;
         for (const s of this.shards.values()) {
           if (dist2(p.x, p.y, s.x, s.y) >= reach2) continue;
           const big = s.v > 1;
@@ -783,7 +783,7 @@ class Room {
   }
 
   noiseOf(p) {
-    let n = p.braking ? 0.10 : p.fuel <= 0 ? C.NOISE_EMPTY : p.boosting ? C.NOISE_BOOST : C.NOISE_CRUISE;
+    let n = p.braking ? 0.10 : p.fuel <= 0 ? C.NOISE_EMPTY : p.boosting ? (SIM.HULLS[p.hull].boostNoise || C.NOISE_BOOST) : C.NOISE_CRUISE;
     if (p.noiseT > 0) n = Math.max(n, p.noiseLvl);
     if (this.onPan(p.x, p.y)) n *= C.NOISE_GLASS_MULT;
     return n;
