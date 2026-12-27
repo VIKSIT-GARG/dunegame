@@ -353,3 +353,44 @@ dialog form { margin-top: 16px; }
   .ability kbd { display: none; }
   .ability { touch-action: manipulation; }
 }
+
+/* Skimmer instruments */
+#defense, #shield, #charge { display: flex; align-items: center; gap: 8px; }
+#defense { justify-content: space-between; color: #f3e6cf; font-size: 12px; font-weight: 700; }
+#charge { gap: 3px; }
+#charge i { width: 10px; height: 10px; transform: skew(-16deg); border: 1px solid #b4e8ee66; background: #141329; }
+#charge .charged { background: #93fff0; box-shadow: 0 0 8px #71efea66; }
+#shield.armed, #proximity { color: #9dfaf1; }
+#proximity[data-level="1"] { color: #ffcf86; }
+#proximity[data-level="2"] { color: #ff937f; }
+#abBrake { touch-action: none; border: 2px solid #90e9ef96; color: #abf5fa; }
+#abBrake.pressed, #compass[aria-pressed=true] { background: #9ff9ee; color: #13192e; }
+#compass kbd { font-size: 10px; margin-left: 4px; }
+#stats { bottom: 158px; }
+@media (max-width: 1980px) {
+  #bottomLeft .ghost { display: none; }
+}
+@media (max-width: 1410px) {
+  #bottomLeft { flex-direction: column; align-items: start; }
+  #count { display: none; }
+}
+@media (max-width: 954px), (max-height: 520px) {
+  #skimHud { gap: 10px; }
+  #skimHud .ability { width: 48px; height: 48px; }
+  #skimHud .abilities { gap: 8px; }
+  #skimHud .ability b { font-size: 12px; }
+  .gauges { width: 184px; padding: 8px; gap: 5px; }
+  #charge i { width: 7px; }
+  #defense { font-size: 11px; }
+  #compass kbd { display: none; }
+}
+@media (max-width: 680px) {
+  #minimap { top: 8px; bottom: auto; width: 88px; height: 88px; }
+  #bottomLeft { top: 8px; bottom: auto; gap: 4px; }
+  .chip { font-size: 11px; padding: 6px 8px; }
+  #live { top: 100px; }
+  #skimHud { flex-direction: column; align-items: center; }
+  .gauges { width: min(90vw, 340px); grid-template-columns: 1fr 1fr; column-gap: 14px; }
+  #defense { grid-column: 1 / -1; }
+  #stats { bottom: 162px; }
+}

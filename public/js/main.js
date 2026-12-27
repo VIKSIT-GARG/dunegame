@@ -138,7 +138,7 @@ function freshGame() {
   return {
     ph: null, ll: 0, role: 0, rd: 0, rn: 0, huntAt: -1e9, eatenAt: -1e9,
     roundEnd: null, matchEnd: null, blindUntil: 0, prevBlindFlag: false,
-    warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
+    guide: false, danger: 0, warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
     dusk: 0, duskSent: -1, noise: 0, noiseRaw: 0, dashNoise: 0, pickNoise: 0, pickNoiseV: 0, flareNoise: 0,
     prevDashT: 0, maxThumpers: 0, lowWarned: 0, lastCount: -1, view: [],
   };
@@ -343,13 +343,25 @@ function onEvent(ev, m) {
   switch (ev.k) {
     case 'warn': {
       R('warn', ev.x, ev.y);
-      G.warns.push({ x: ev.x, y: ev.y, t: now });
+      G.warns.push({ id: ev.id, x: ev.x, y: ev.y, t: now });
       const d = distTo(ev.x, ev.y), p = ev.id === myId ? 0.8 : fall(d, 1100);
       if (p > 0.05) { sfx.warn(p, panOf(ev.x)); R('shake', 4 * p); }
       if (G.role === 0 && d < 260 && ev.id !== myId) banner('The sand is cracking under you. Move!', 'hot', 1.6);
       return;
     }
+    case 'block':
+      if (ev.id === myId) {
+        sfx.hit();
+        banner('Shield broke · Dash ready!', 'cool', 1.6);
+      } else if (ev.by === myId) banner('Shield shattered', 'hot', 1.4);
+      return;
+    case 'interrupt':
+      G.warns = G.warns.filter(w => w.id !== ev.id);
+      R('interrupt', ev.x, ev.y);
+      if (ev.by === myId) banner('Eruption canceled · +2', 'cool', 1.6);
+      return;
     case 'erupt': {
+      for (const w of G.warns) if (w.id === ev.id) w.done = true;
       R('erupt', ev.x, ev.y, !!ev.hit);
       const d = distTo(ev.x, ev.y), p = ev.id === myId ? 1 : fall(d, 1200);
       if (p > 0.03) { sfx.erupt(p, panOf(ev.x)); R('shake', 26 * p); R('flashOnce', 0.5 * p); }
@@ -407,6 +419,7 @@ function onEvent(ev, m) {
 function onPhase(prev, ph, m) {
   const me = m.me || {};
   if (ph === 'drop') {
+    G.danger = 0;
     G.roundEnd = null; G.matchEnd = null; G.maxThumpers = me.thumpers || 0; G.warns.length = 0; G.ripples.length = 0; G.lowWarned = 0;
     $('results').classList.add('hidden');
     const controls = matchMedia('(pointer: coarse)').matches ? 'Touch to steer · Two fingers to boost' : 'WASD, arrows or mouse to steer · Space to boost';
@@ -522,6 +535,8 @@ const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th'
 
 // ---------- HUD (per state message)
 const fmt = t => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
+$('charge').innerHTML = '<i></i>'.repeat(SIM.K.SHIELD_CHARGE);
+$('compass').onclick = () => G.guide = !G.guide;
 $('noiseSegs').innerHTML = '<i></i>'.repeat(10);
 let liveKey = '';
 const liveLast = new Map();
@@ -568,7 +583,20 @@ function updateHud() {
   $('skimHud').classList.toggle('hidden', !showSkim);
   $('burrowHud').classList.toggle('hidden', !showBurrow);
   mini.classList.toggle('blind', role === 1);
+  $('compass').classList.toggle('hidden', !showSkim);
+  $('compass').setAttribute('aria-pressed', G.guide);
   if (showSkim) {
+    const shield = me.shield ?? 0;
+    $('shieldLabel').textContent = me.guard ? 'Guard' : shield < 0 ? 'Spent' : shield === SIM.K.SHIELD_CHARGE ? 'Armed' : 'Shield';
+    $('shield').classList.toggle('armed', !!me.guard || shield === SIM.K.SHIELD_CHARGE);
+    for (const [i, dot] of [...$('charge').children].entries()) dot.classList.toggle('charged', i < shield);
+    if (me.danger === 2 && G.danger !== 2 && performance.now() / 1000 >= (G.nextPulse || 0)) {
+      sfx.rumble(0.45); G.nextPulse = performance.now() / 1000 + 2;
+    }
+    G.danger = me.danger || 0;
+    const safe = net.pred && SIM.onPan(pansNow(), net.pred.x, net.pred.y);
+    $('proximity').textContent = safe ? 'On glass' : ['Clear', 'Tremors', 'Very close'][G.danger];
+    $('proximity').dataset.level = G.danger;
     const fuel = net.pred ? net.pred.fuel : me.fuel || 0;
     setFuel(fuel);
     const dashOk = (me.dcd || 0) <= 0 && fuel >= RULES.DASH_COST && (hunt || drop);
@@ -751,6 +779,7 @@ const steering = new Steering(GROUND_SCALE_Y);
 let brakeKey = false, brakePointer = false, mouseDown = false, spaceDown = false, touchBoost = false;
 function resetControls(angle = steering.angle) {
   steering.reset(angle);
+  stick = null;
   brakeKey = brakePointer = input.brake = mouseDown = spaceDown = touchBoost = false;
   input.b = input.dash = input.flare = input.thump = input.erupt = false;
   setScoreboard(false);
@@ -777,6 +806,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.dash = true;
+  if (e.code === 'KeyG') G.guide = !G.guide;
   if (e.code === 'KeyF') input.flare = true;
   if (e.code === 'KeyQ') input.thump = true;
   if (e.code === 'KeyE' && burrowing()) input.erupt = true;
@@ -796,13 +826,27 @@ $('abFlare').addEventListener('click', () => input.flare = true);
 $('abThump').addEventListener('click', () => input.thump = true);
 $('abErupt').addEventListener('click', () => input.erupt = true);
 setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
+// Tap to point, or drag from a floating thumbstick. A second finger boosts
+// without changing the first finger's course, even when fingers lift out of order.
+let stick = null;
 const touch = e => {
   if (e.cancelable) e.preventDefault();
-  // Only fingers on the playfield count. Tapping a HUD ability shouldn't boost.
-  const fingers = e.targetTouches;
-  if (fingers.length) point(fingers[0]);
+  const fingers = [...e.targetTouches];
   touchBoost = fingers.length >= 2;
-  if (e.type === 'touchstart' && touchBoost && burrowing()) input.erupt = true;
+  if (e.type === 'touchstart' && fingers.length === 2 && burrowing()) input.erupt = true;
+  if (e.type === 'touchstart' && fingers.length === 1) {
+    const f = fingers[0];
+    stick = { id: f.identifier, x: f.clientX, y: f.clientY, dx: 0, dy: 0 };
+    point(f);
+  }
+  if (!stick) return;
+  const finger = fingers.find(f => f.identifier === stick.id);
+  if (!finger) { stick = null; return; }
+  const dx = finger.clientX - stick.x, dy = finger.clientY - stick.y;
+  const len = Math.hypot(dx, dy);
+  const k = 34 / Math.max(34, len);
+  stick.dx = dx * k; stick.dy = dy * k;
+  if (len >= 9) steering.point(dx * 2, dy * 2);
 };
 for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game').addEventListener(t, touch, { passive: false });
 
@@ -841,17 +885,57 @@ function wormSense(players) {
 
 // The cyan chevron tracks the requested course even while the hull is turning.
 // When fuel is low a gold diamond points to the closest visible pickup.
-function drawCourse(w, h) {
+function drawCourse(w, h, now) {
   const p = net.pred;
   if (!p) return;
-  const radius = Math.max(38, Math.min(86, h * 0.09));
+  const me = latest.me;
+  const radius = Math.max(38, Math.min(86, h * 0.09, w * 0.14));
   const a = Math.atan2(Math.sin(input.a) * GROUND_SCALE_Y, Math.cos(input.a));
   rctx.save();
   rctx.translate(w / 2, h / 2);
+  if (me.shield === SIM.K.SHIELD_CHARGE || me.guard) {
+    // A broken shield expands into a brief, clearly visible grace period.
+    const r = radius * (me.guard ? 1.5 - me.guard * 0.85 : 0.68);
+    rctx.save();
+    rctx.lineWidth = 2.5;
+    rctx.strokeStyle = me.guard ? '#fff1af' : '#96fff4';
+    rctx.fillStyle = 'rgba(82,252,224,0.12)';
+    rctx.shadowColor = '#42fbff'; rctx.shadowBlur = 8;
+    rctx.beginPath(); rctx.arc(0, 0, r, 0, Math.PI * 2); rctx.fill(); rctx.stroke();
+    rctx.restore();
+  }
+  if (G.danger || G.guide) {
+    let pan, distance = Infinity;
+    for (const g of pansNow().pans) {
+      const d = Math.hypot(g.x - p.x, g.y - p.y) - g.r;
+      if (d < distance) { pan = g; distance = d; }
+    }
+    if (pan && distance > 0) {
+      const angle = Math.atan2((pan.y - p.y) * GROUND_SCALE_Y, pan.x - p.x);
+      rctx.save();
+      rctx.translate(Math.cos(angle) * (radius + 54), Math.sin(angle) * (radius + 42));
+      rctx.fillStyle = 'rgba(10,22,42,.85)'; rctx.strokeStyle = '#85f3f6'; rctx.lineWidth = 1;
+      rctx.beginPath(); rctx.roundRect(-39, -11, 78, 22, 10); rctx.fill(); rctx.stroke();
+      rctx.fillStyle = '#affcff'; rctx.font = 'bold 11px system-ui'; rctx.textAlign = 'center';
+      rctx.fillText('GLASS ' + Math.ceil(distance), 0, 4);
+      rctx.restore();
+    }
+  }
+  if (G.danger && !SIM.onPan(pansNow(), p.x, p.y)) {
+    rctx.save();
+    rctx.strokeStyle = G.danger === 2 ? '#ff5739' : '#ffb569';
+    rctx.globalAlpha = 0.65 + 0.3 * Math.sin(now * 8);
+    rctx.lineWidth = 3;
+    for (let i = 0; i < 4; i++) {
+      rctx.rotate(Math.PI / 2);
+      rctx.beginPath(); rctx.arc(0, 0, radius + 8, 0.44, 1.13); rctx.stroke();
+    }
+    rctx.restore();
+  }
   rctx.strokeStyle = '#142338'; rctx.lineWidth = 2; rctx.lineJoin = 'round';
   rctx.save();
   rctx.rotate(a); rctx.translate(radius, 0);
-  rctx.fillStyle = '#95f9ff';
+  rctx.fillStyle = input.brake ? '#ffce65' : '#95f9ff';
   rctx.beginPath(); rctx.moveTo(7, 0); rctx.lineTo(-4, -10); rctx.lineTo(-1, 0);
   rctx.lineTo(-4, 10); rctx.closePath(); rctx.stroke(); rctx.fill();
   rctx.restore();
@@ -870,6 +954,20 @@ function drawCourse(w, h) {
     }
   }
   rctx.restore();
+  // Only public windup events can draw a strike location.
+  for (const q of G.warns) {
+    if (q.done || q.eat || now - q.t > 0.5 || Math.hypot(q.x - p.x, q.y - p.y) > 260) continue;
+    const at = renderer.toScreen(q.x, q.y, 0);
+    const rim = renderer.toScreen(q.x + RULES.ERUPT_R, q.y, 0);
+    if (!at || !rim) continue;
+    const r = Math.abs(rim.x - at.x);
+    rctx.save(); rctx.translate(at.x, at.y); rctx.scale(1, GROUND_SCALE_Y);
+    rctx.strokeStyle = '#ff553a'; rctx.lineWidth = 3;
+    rctx.beginPath(); rctx.arc(0, 0, r, 0, Math.PI * 2); rctx.stroke();
+    rctx.strokeStyle = '#ffe9a9';
+    rctx.beginPath(); rctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.max(0, 1 - (now - q.t) / 0.44)); rctx.stroke();
+    rctx.restore();
+  }
 }
 
 // Arrows at the screen edge toward noise you can't see yet (worm only).
@@ -879,7 +977,14 @@ function drawRadar(now) {
   if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
   rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   rctx.clearRect(0, 0, W, H);
-  if (G.role === 0) return drawCourse(W, H);
+  if (stick) {
+    rctx.save(); rctx.translate(stick.x, stick.y);
+    rctx.fillStyle = 'rgba(16,17,35,.4)'; rctx.strokeStyle = '#b4faff'; rctx.lineWidth = 1.5;
+    rctx.beginPath(); rctx.arc(0, 0, 44, 0, Math.PI * 2); rctx.fill(); rctx.stroke();
+    rctx.fillStyle = '#93faff'; rctx.beginPath(); rctx.arc(stick.dx, stick.dy, 13, 0, Math.PI * 2); rctx.fill();
+    rctx.restore();
+  }
+  if (G.role === 0) return drawCourse(W, H, now);
   if (!latest || latest.ph !== 'hunt' || now < G.blindUntil) return;
   const m = myPos(); if (!m) return;
   const c = renderer.toScreen(m.x, m.y, 0); if (!c) return;

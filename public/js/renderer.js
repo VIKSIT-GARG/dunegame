@@ -1572,6 +1572,13 @@ export class Renderer {
     c.disc.visible = true;
   }
 
+  interrupt(x, y) {
+    for (const c of this.cracks) if (c.on && Math.hypot(c.x - x, c.z - y) < 2) {
+      c.on = false; c.disc.visible = false;
+    }
+    this.ring(x, y, ERUPT_R, '#85f3f6', 0.4, 0.16);
+  }
+
   erupt(x, y, hit) {
     this.burst(x, y, '#c8945a', 90, 1.4);
     this.burst(x, y, '#7a4e2c', 40, 0.8);
@@ -1861,7 +1868,9 @@ export class Renderer {
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 4));
     }
     // the hunger sees further (ripples come from far away)
-    let zoom = me ? (me.role === 1 ? 1.26 : 1.02) : 1.2;   // about 24% further out as the hunger
+    // Give skimmers time to read the next turn, especially in portrait.
+    const skimZoom = Math.max(1.2, Math.min(2.4, 0.96 / this.camera.aspect));
+    let zoom = me ? (me.role === 1 ? Math.max(1.26, skimZoom) : skimZoom) : 1.2;
     if (ctx.cinematic) zoom = 1.05;
     this.zoom = this.zoom === undefined ? zoom : this.zoom + (zoom - this.zoom) * (1 - Math.exp(-dt * 3));
     const cam = this.camera;

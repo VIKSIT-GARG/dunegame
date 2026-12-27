@@ -73,6 +73,9 @@ export class LiteRenderer {
   }
 
   warn(x, y) { this.effects.push({ x, y, t: clock(), life: 0.44, warn: true }); }
+  interrupt(x, y) {
+    this.effects = this.effects.filter(e => !e.warn || Math.hypot(e.x - x, e.y - y) >= 2);
+  }
   erupt(x, y) { this.effects.push({ x, y, t: clock(), life: 0.7 }); }
   flare(x, y) { this.effects.push({ x, y, t: clock(), life: 0.65, flare: true }); }
 
@@ -89,7 +92,7 @@ export class LiteRenderer {
       this.y = this.world / 2 + Math.sin(now * 0.05) * 550;
     }
     // Match the 3D camera's field of view at hull height.
-    this.scale = h / (blind ? 640 : 520);
+    this.scale = Math.min(h / (blind ? 640 : 610), w / 486);
     const sx = this.scale, sy = sx * this.verticalScale;
     const left = this.x - w / (2 * sx), top = this.y - h / (2 * sy);
     const right = left + w / sx, bottom = top + h / sy;

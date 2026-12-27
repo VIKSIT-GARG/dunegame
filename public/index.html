@@ -129,6 +129,10 @@
   <!-- skimmer -->
   <div id="skimHud" class="bottomHud hidden">
     <div class="gauges">
+      <div id="defense">
+        <span id="shield" title="Crystals charge a one-hit shield"><span id="shieldLabel">Shield</span><span id="charge"></span></span>
+        <span id="proximity"></span>
+      </div>
       <div id="fuel"><div class="lbl"><span>Fuel</span><b id="fuelN">60</b></div><div class="bar"><i id="fuelBar"></i></div></div>
       <div id="noise"><div class="lbl"><span>Noise</span><b id="noiseTxt">Quiet</b></div><div class="segs" id="noiseSegs"></div></div>
     </div>
@@ -162,6 +166,7 @@
   <canvas id="minimap" width="180" height="180"></canvas>
   <div id="bottomLeft">
     <button id="leaveGame" class="chip">Leave</button>
+    <button id="compass" class="chip hidden" aria-pressed="false">Find glass <kbd>G</kbd></button>
     <button id="copyLink2" class="chip hidden">Copy invite</button>
     <span id="count"></span>
     <span class="chip ghost"><kbd>WASD</kbd> or mouse to steer</span>
