@@ -1,8 +1,11 @@
-// Netcode: client-side prediction for your own skimmer, and a snapshot
-// interpolation buffer for everything else.
+// Netcode: client-side prediction for your own player (skimmer or burrower), and a
+// snapshot interpolation buffer for everything else the server lets you see.
 const SIM = window.SSSim;
 const DT = 1 / 30;
-const INTERP_DELAY = 0.1;      // seconds behind the newest snapshot that remote skimmers are drawn
+const INTERP_DELAY = 0.1;      // seconds behind the newest snapshot that remote players are drawn
+// server rule constants the prediction needs (docs/hunger-spec.md)
+const DASH_COST = 18;
+const ERUPT_WINDUP = 0.44;   // keep in step with C.ERUPT_WINDUP in src/game.js
 
 const lerpAngle = (a, b, t) => {
   let d = b - a;
@@ -15,21 +18,26 @@ export class Net {
   constructor() { this.reset(); }
 
   reset() {
-    this.snaps = [];          // [{ time, players: Map(id -> row) }]
-    this.serverTime = 0;      // estimated server clock (seconds), driven by snapshot arrivals
+    this.snaps = [];          // [{ time, tick, players: Map(id -> row) }]
     this.clockOffset = null;
     this.latest = null;       // last full state message
     this.shards = new Map();  // id -> [x, y, v]
     this.pending = [];        // inputs the server hasn't acknowledged yet
     this.seq = 0;
-    this.pred = null;         // predicted own skimmer
+    this.pred = null;         // predicted own player
+    this.me = null;           // last private `me`
+    this.role = 0;
     this.err = { x: 0, y: 0 }; // visual error offset, decays to hide corrections
-    this.back = { x: 0, y: 0, a: 0 }; // previous predicted step relative to the current one (for render smoothing)
+    this.back = { x: 0, y: 0, a: 0 }; // previous predicted step relative to the current one (render smoothing)
     this.acc = 0;
     this.map = null;
+    this.simMap = null; this.simPr = null; this.simBase = null;
     this.myId = null;
     this.ping = 0;
-    this.lastInput = null;
+    this.dashReady = false;
+    this.eruptReady = false;
+    this.boosting = false;
+    this.fresh = new Map();    // id -> tick the row (re)appeared at: never interpolate from before it
   }
 
   setShards(flat) {
@@ -47,46 +55,77 @@ export class Net {
     const off = now - t;
     if (this.clockOffset === null || off < this.clockOffset) this.clockOffset = off;
     else this.clockOffset += (off - this.clockOffset) * 0.02;
+    const prev = this.snaps.length ? this.snaps[this.snaps.length - 1] : null;
     const players = new Map();
-    for (const row of m.p) players.set(row[0], row);
-    this.snaps.push({ time: t, players });
+    for (const row of m.p || []) {
+      players.set(row[0], row);
+      // (re)appeared, or changed role: this snapshot is the first trustworthy position
+      const pr = prev && prev.players.get(row[0]);
+      if (!pr || pr[4] !== row[4]) this.fresh.set(row[0], m.k);
+    }
+    if (this.fresh.size > 64) for (const [id, k] of this.fresh) if (k < m.k - 300) this.fresh.delete(id);
+    this.snaps.push({ time: t, tick: m.k, players });
     while (this.snaps.length > 30) this.snaps.shift();
     this.latest = m;
-    if (m.me) this.reconcile(m.me, players.get(this.myId));
+    this.updatePredMap(m.pr);
+    if (m.me) this.reconcile(m.me, m.ph);
   }
 
-  reconcile(me, row) {
-    if (!row || !row[5]) { this.pred = null; this.pending.length = 0; return; }
-    const auth = { x: me.x, y: me.y, angle: me.a, shards: me.sh, dashT: me.dashT, vx: me.vx, vy: me.vy, relic: !!me.relic };
+  // the server steps movement with the current (cracking) pan radii, not welcome.map's originals
+  updatePredMap(pr) {
+    if (!this.map) return;
+    if (!pr) { this.simMap = this.map; return; }
+    if (this.simMap && this.simPr && pr.length === this.simPr.length && pr.every((r, i) => r === this.simPr[i]) && this.simBase === this.map) return;
+    this.simPr = pr.slice(); this.simBase = this.map;
+    this.simMap = { obstacles: this.map.obstacles, pans: this.map.pans.map((p, i) => ({ ...p, r: pr[i] ?? p.r })) };
+  }
+
+  reconcile(me, ph) {
+    const prevRole = this.me ? this.me.role : null;
+    this.me = me;
+    this.role = me.role | 0;
+    if (!me.alive) { this.pred = null; this.pending.length = 0; return; }
+    const auth = {
+      role: me.role | 0, x: me.x, y: me.y, angle: me.a, fuel: me.fuel || 0, dashT: me.dashT || 0, stun: me.stun || 0,
+      vx: me.vx || 0, vy: me.vy || 0, crown: me.crown ? 1 : 0, dusk: me.dusk ? 1 : 0,
+    };
     // drop acknowledged inputs, then replay the rest on top of the server state
     while (this.pending.length && this.pending[0].s <= me.ack) this.pending.shift();
     for (const inp of this.pending) {
-      if (inp.pd) auth.dashT = SIM.K.DASH_TIME;   // a dash we predicted that the server hasn't processed yet
-      SIM.stepSkimmer(auth, inp, DT, this.map);
+      if (inp.pd && auth.role === 0) { auth.dashT = SIM.K.DASH_TIME; auth.fuel = Math.max(0, auth.fuel - DASH_COST); }
+      if (inp.pe && auth.role === 1) auth.stun = Math.max(auth.stun, ERUPT_WINDUP);
+      SIM.stepPlayer(auth, inp, DT, this.simMap || this.map);
     }
-    this.dashReady = me.dcd <= 0 && !this.pending.some(p => p.pd);
-    if (this.pred) {
+    const hunting = ph === 'hunt';
+    this.dashReady = auth.role === 0 && (hunting || ph === 'drop') && me.dcd <= 0 && auth.fuel >= DASH_COST && !this.pending.some(p => p.pd);
+    this.eruptReady = auth.role === 1 && hunting && me.ecd <= 0 && (me.stun || 0) <= 0 && !this.pending.some(p => p.pe);
+    if (this.pred && prevRole === auth.role) {
       const ex = this.pred.x - auth.x, ey = this.pred.y - auth.y;
       if (ex * ex + ey * ey > 250 * 250) { this.err.x = this.err.y = 0; this.back.x = this.back.y = 0; }   // teleport (respawn): snap
       else { this.err.x += ex; this.err.y += ey; }
-    }
+    } else { this.err.x = this.err.y = 0; this.back.x = this.back.y = this.back.a = 0; }   // first state or eaten: snap
     this.pred = auth;
   }
 
-  // ---- outgoing input: fixed 30 Hz steps, predicted locally the same way the server runs them
-  // returns the inputs to send this frame
+  // ---- outgoing input: fixed 30 Hz steps, predicted locally the same way the server runs them.
+  // Pressed flags (dash, flare, thumper, erupt) stay latched in `input` until a step carries them,
+  // so a tap between two steps is never lost. Returns the inputs to send this frame.
   update(dt, input) {
     const out = [];
     this.acc = Math.min(this.acc + dt, DT * 5);
     while (this.acc >= DT) {
       this.acc -= DT;
-      const inp = { s: ++this.seq, a: input.a, b: input.b, d: input.dash, e: input.pulse };
-      if (input.perk >= 0) { inp.pk = input.perk; input.perk = -1; }
-      input.dash = input.pulse = false;
+      const inp = { s: ++this.seq, a: input.a, b: !!input.b, d: !!input.dash, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
+      input.dash = input.flare = input.thump = input.erupt = false;
       if (this.pred) {
         const px = this.pred.x, py = this.pred.y, pa = this.pred.angle;
-        if (inp.d && this.dashReady) { this.pred.dashT = SIM.K.DASH_TIME; this.dashReady = false; inp.pd = true; }
-        SIM.stepSkimmer(this.pred, inp, DT, this.map);
+        if (inp.d && this.dashReady) {
+          this.pred.dashT = SIM.K.DASH_TIME; this.pred.fuel = Math.max(0, this.pred.fuel - DASH_COST);
+          this.dashReady = false; inp.pd = true;
+        }
+        if (inp.e && this.eruptReady) { this.pred.stun = Math.max(this.pred.stun, ERUPT_WINDUP); this.eruptReady = false; inp.pe = true; }
+        const r = SIM.stepPlayer(this.pred, inp, DT, this.simMap || this.map);
+        this.boosting = !!r.boosting;
         this.back.x = px - this.pred.x; this.back.y = py - this.pred.y; this.back.a = pa - this.pred.angle;
       }
       this.pending.push(inp);
@@ -99,35 +138,50 @@ export class Net {
     return out;
   }
 
-  // ---- interpolated view of every skimmer for rendering
+  // ---- interpolated view of every visible player for rendering
+  // returns [{ id, x, y, a, role, flags, crown }]
   view(now) {
     if (!this.snaps.length) return [];
     const renderT = now - this.clockOffset - INTERP_DELAY;
     let a = this.snaps[0], b = this.snaps[this.snaps.length - 1];
+    if (renderT < a.time) b = a;
     for (let i = this.snaps.length - 1; i > 0; i--) {
       if (this.snaps[i - 1].time <= renderT) { a = this.snaps[i - 1]; b = this.snaps[i]; break; }
     }
     const span = b.time - a.time;
     const t = span > 0 ? Math.max(0, Math.min(1.25, (renderT - a.time) / span)) : 1;
     const out = [];
+    let mine = false;
     for (const [id, rb] of b.players) {
-      const ra = a.players.get(id) || rb;
+      let ra = a.players.get(id);
+      // no interpolation from a position the row had before it vanished (or before a role switch)
+      const fresh = this.fresh.get(id);
+      if (!ra || (fresh !== undefined && fresh > a.tick) || ra[4] !== rb[4]) ra = rb;
       const jump = Math.abs(ra[1] - rb[1]) + Math.abs(ra[2] - rb[2]) > 300;
       const p = {
         id, x: jump ? rb[1] : ra[1] + (rb[1] - ra[1]) * t, y: jump ? rb[2] : ra[2] + (rb[2] - ra[2]) * t,
-        a: jump ? rb[3] : lerpAngle(ra[3], rb[3], Math.min(1, t)), shards: rb[4], alive: rb[5], flags: rb[6],
-        respawn: rb[7], kills: rb[8], banked: rb[9],
+        a: jump ? rb[3] : lerpAngle(ra[3], rb[3], Math.min(1, t)), role: rb[4], flags: rb[5], crown: rb[6] || 0,
       };
-      if (id === this.myId && this.pred && rb[5]) {
-        // the prediction advances in 30 Hz steps; blend between the last two so 60+ fps looks continuous
-        const f = 1 - this.acc / DT;
-        p.x = this.pred.x + this.back.x * f + this.err.x; p.y = this.pred.y + this.back.y * f + this.err.y;
-        let ba = this.back.a; if (ba > Math.PI) ba -= Math.PI * 2; if (ba < -Math.PI) ba += Math.PI * 2;
-        p.a = this.pred.angle + ba * f;
-        p.flags = (p.flags & ~1) | (this.pred.dashT > 0 ? 1 : 0);
-      }
+      if (id === this.myId) { mine = true; this.applyPred(p); }
+      out.push(p);
+    }
+    // our own row can be missing from the view (e.g. a submerged burrower in a skimmer view): use the prediction
+    if (!mine && this.pred && this.myId !== null) {
+      const p = { id: this.myId, x: 0, y: 0, a: 0, role: this.pred.role, flags: 0, crown: this.pred.crown };
+      this.applyPred(p);
       out.push(p);
     }
     return out;
+  }
+
+  applyPred(p) {
+    if (!this.pred) return;
+    // the prediction advances in 30 Hz steps; blend between the last two so 60+ fps looks continuous
+    const f = 1 - this.acc / DT;
+    p.x = this.pred.x + this.back.x * f + this.err.x; p.y = this.pred.y + this.back.y * f + this.err.y;
+    let ba = this.back.a; if (ba > Math.PI) ba -= Math.PI * 2; if (ba < -Math.PI) ba += Math.PI * 2;
+    p.a = this.pred.angle + ba * f;
+    p.role = this.pred.role;
+    if (p.role === 0) p.flags = (p.flags & ~3) | (this.pred.dashT > 0 ? 1 : 0) | (this.boosting ? 2 : 0);
   }
 }
