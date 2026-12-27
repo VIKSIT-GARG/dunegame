@@ -4,56 +4,147 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Sandskimmers</title>
+<meta name="description" content="Skim the glass dunes with your friends. A 5 minute multiplayer browser game.">
 <link rel="stylesheet" href="/style.css">
 <script type="importmap">
 { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
 </script>
+<script src="/shared/sim.js"></script>
+<script src="/shared/world.js"></script>
 </head>
 <body>
 <canvas id="game"></canvas>
 <div id="labels"></div>
+<div id="floaters"></div>
 
+<!-- ============ main menu ============ -->
+<main id="menu" class="column">
+  <h1 class="wordmark" aria-label="Sandskimmers"><span>Sand</span><span>skimmers</span></h1>
+  <p class="tagline">Skim the glass dunes, bank your shards, and don't stop where the sand trembles.</p>
+
+  <label class="field">
+    <span>Your name</span>
+    <input id="name" maxlength="16" placeholder="Skimmer" autocomplete="off" spellcheck="false">
+  </label>
+
+  <div class="field">
+    <span>Skimmer</span>
+    <div class="pickers">
+      <div id="colors" class="swatches" role="radiogroup" aria-label="Colour"></div>
+      <div id="hulls" class="hulls" role="radiogroup" aria-label="Hull">
+        <button data-hull="0" aria-label="Dart hull"><svg viewBox="0 0 40 24"><path d="M38 12 Q14 1 4 3 L8 12 L4 21 Q14 23 38 12Z"/></svg></button>
+        <button data-hull="1" aria-label="Manta hull"><svg viewBox="0 0 40 24"><path d="M36 12 Q24 6 16 1 L6 6 L10 12 L6 18 L16 23 Q24 18 36 12Z"/></svg></button>
+        <button data-hull="2" aria-label="Needle hull"><svg viewBox="0 0 40 24"><path d="M39 12 Q16 5 3 6 L6 12 L3 18 Q16 19 39 12Z"/></svg></button>
+      </div>
+    </div>
+  </div>
+
+  <div id="partyInvite" class="invite hidden">You're invited to party <b id="inviteCode"></b></div>
+  <button id="playNow" class="primary">Play now<small>Jump into a match with other players. Bots fill empty spots.</small></button>
+  <button id="party" class="secondary">Party<small>Make a private lobby for friends. You choose the bots.</small></button>
+
+  <nav class="menuLinks">
+    <button id="openHowto" class="link">How to play</button>
+    <button id="openSettings" class="link">Settings</button>
+  </nav>
+  <p id="error" class="error" role="alert"></p>
+</main>
+
+<!-- ============ party lobby ============ -->
+<section id="lobby" class="column hidden" aria-label="Party lobby">
+  <button id="leaveLobby" class="link back">Leave party</button>
+  <div class="partyCode">
+    <span>Party code</span>
+    <strong id="lobbyCode">----</strong>
+  </div>
+  <button id="copyInvite" class="secondary compact">Copy invite link for Discord</button>
+
+  <h2>Skimmers <span id="lobbyCount" class="muted"></span></h2>
+  <ul id="lobbyPlayers" class="roster"></ul>
+
+  <h2>Match settings <span id="hostNote" class="muted"></span></h2>
+  <form id="settingsForm" class="settings" onsubmit="return false">
+    <label class="toggle"><input type="checkbox" id="setBots"><span>Fill with bots</span></label>
+    <label class="row"><span>Bots</span><input type="range" id="setBotCount" min="0" max="7" step="1"><output id="botCountOut">3</output></label>
+    <label class="row"><span>Bot skill</span>
+      <select id="setDifficulty"><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
+    <label class="row"><span>Round length</span>
+      <select id="setRound"><option value="180">3 minutes</option><option value="240">4 minutes</option><option value="300">5 minutes</option><option value="360">6 minutes</option></select></label>
+    <label class="row"><span>Max players</span><input type="range" id="setMax" min="2" max="8" step="1"><output id="maxOut">8</output></label>
+    <button id="reroll" class="secondary compact" type="button">New map</button>
+  </form>
+
+  <div class="lobbyActions">
+    <button id="readyBtn" class="secondary">I'm ready</button>
+    <button id="startBtn" class="primary">Start match</button>
+  </div>
+  <p id="lobbyWait" class="muted"></p>
+</section>
+
+<!-- ============ how to play / settings ============ -->
+<dialog id="howto">
+  <h2>How to play</h2>
+  <div class="cards">
+    <article><h3>Steer and grow</h3><p>Your skimmer follows the mouse. Grab glowing shards to grow. Bigger skimmers eat smaller ones on contact.</p></article>
+    <article><h3>Bank on glass</h3><p>Shards you carry can be stolen. Hold still-ish on a glass pan for 2 seconds to bank them. Banked shards are safe and count for your score.</p></article>
+    <article><h3>Dash and pulse</h3><p><kbd>Shift</kbd> or right-click to dash. <kbd>E</kbd> sends a sand pulse that knocks rivals away and makes them spill shards. <kbd>Space</kbd> or hold click to boost.</p></article>
+    <article><h3>Watch the sand</h3><p>Ripples mean a burrower is coming. Relics, meteor showers and frenzies show up mid-round. In the last minute the storm closes in.</p></article>
+  </div>
+  <p class="muted">Every 40 shards you pick a perk with <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>.</p>
+  <form method="dialog"><button class="primary compact">Got it</button></form>
+</dialog>
+
+<dialog id="settings">
+  <h2>Settings</h2>
+  <label class="row"><span>Graphics</span>
+    <select id="gfx"><option value="low">Low: fastest</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra: strong GPU</option></select></label>
+  <label class="toggle"><input type="checkbox" id="autoRes" checked><span>Lower resolution automatically to stay smooth</span></label>
+  <label class="row"><span>Sound</span><input type="range" id="volume" min="0" max="1" step="0.05"></label>
+  <label class="toggle"><input type="checkbox" id="showStats"><span>Show FPS and ping (F3)</span></label>
+  <form method="dialog"><button class="primary compact">Done</button></form>
+</dialog>
+
+<!-- ============ in-game HUD ============ -->
 <div id="hud" class="hidden">
-  <div id="timer">5:00</div>
-  <div id="stormWarn" class="hidden">SANDSTORM CLOSING IN</div>
+  <div id="top">
+    <div id="timer">5:00</div>
+    <div id="banner" class="hidden"></div>
+  </div>
   <div id="leaderboard"></div>
   <div id="feed"></div>
-  <div id="me"><span id="myShards">0</span> shards</div>
-  <canvas id="minimap" width="160" height="160"></canvas>
+  <div id="stats" class="hidden"></div>
+
+  <div id="perks" class="hidden"></div>
+
+  <div id="bottom">
+    <div id="score">
+      <div class="carried"><strong id="myCarried">0</strong><span>carried</span></div>
+      <div class="banked"><strong id="myBanked">0</strong><span>banked</span></div>
+    </div>
+    <div id="abilities">
+      <button id="abDash" class="ability" aria-label="Dash"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Dash</b><kbd>Shift</kbd></button>
+      <button id="abPulse" class="ability" aria-label="Sand pulse"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Pulse</b><kbd>E</kbd></button>
+    </div>
+    <div id="perkLine"></div>
+  </div>
+
+  <canvas id="minimap" width="180" height="180"></canvas>
   <div id="bottomLeft">
-    <button id="copyLink2" class="ghost">Copy invite link</button>
+    <button id="leaveGame" class="chip">Leave</button>
+    <button id="copyLink2" class="chip hidden">Copy invite</button>
     <span id="count"></span>
   </div>
 </div>
 
 <div id="death" class="hidden">
   <div class="big" id="deathMsg">Swallowed by the sand</div>
-  <div>Back in <span id="respawn">3</span>…</div>
+  <div>Your banked shards are safe. Back in <span id="respawn">3</span>…</div>
 </div>
 
-<div id="results" class="hidden panel">
-  <h2>Round over</h2>
+<div id="results" class="hidden">
+  <h2 id="resultsTitle">Round over</h2>
   <table id="resultsTable"></table>
-  <p class="dim">Next round in <span id="nextRound">12</span>s</p>
-</div>
-
-<div id="menu" class="panel">
-  <h1>SANDSKIMMERS</h1>
-  <p class="dim">Skim the dunes. Grab shards. Don't stand where the sand trembles.</p>
-  <input id="name" maxlength="16" placeholder="Your name" autocomplete="off">
-  <div id="roomInfo" class="hidden">Room <b id="roomCode"></b></div>
-  <button id="play">Create room</button>
-  <button id="copyLink" class="ghost hidden">Copy invite link</button>
-  <div class="howto">
-    <div><b>Mouse</b> steer</div>
-    <div><b>Click / Space</b> boost (costs shards)</div>
-    <div><b>Bigger</b> skimmers eat smaller ones</div>
-    <div><b>Glass pans</b> are fast; rocks block you</div>
-    <div><b>Ripples</b> mean the burrower is coming</div>
-    <div><b>Last minute</b> the storm closes in</div>
-  </div>
-  <p id="error" class="error"></p>
-  <button id="quality" class="ghost small">Graphics: High</button>
+  <p class="muted" id="resultsNext"></p>
 </div>
 
 <script type="module" src="/js/main.js"></script>
