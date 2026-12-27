@@ -2,7 +2,7 @@
 // Rendering lives in renderer.js and lite.js, prediction and interpolation in net.js.
 import { GlassRun, courseMap, drawRun, readRecord, RECORD_KEY, seconds } from './glass-run.js';
 import { LiteRenderer } from './lite.js';
-import { Steering } from './steering.js';
+import { Steering, glassHeading, glassObstacles, nearestGlass } from './steering.js';
 import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
 import { Net } from './net.js';
 import { sfx, setVolume, unlock } from './audio.js';
@@ -150,7 +150,7 @@ function freshGame() {
   return {
     ph: null, ll: 0, role: 0, rd: 0, rn: 0, huntAt: -1e9, eatenAt: -1e9,
     roundEnd: null, matchEnd: null, blindUntil: 0, prevBlindFlag: false,
-    guide: false, danger: 0, warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
+    guide: null, danger: 0, warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
     dusk: 0, duskSent: -1, noise: 0, noiseRaw: 0, dashNoise: 0, pickNoise: 0, pickNoiseV: 0, flareNoise: 0,
     prevDashT: 0, maxThumpers: 0, lowWarned: 0, lastCount: -1, view: [],
   };
@@ -558,7 +558,22 @@ const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th'
 // ---------- HUD (per state message)
 const fmt = t => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
 $('charge').innerHTML = '<i></i>'.repeat(SIM.K.SHIELD_CHARGE);
-$('compass').onclick = () => G.guide = !G.guide;
+const MAP_PAD = 11;
+function glide(point) {
+  const p = net.pred;
+  if (run || !p || p.role !== 0) return;
+  if (!point && G.guide) { G.guide = null; return; }
+  const pans = pansNow().pans;
+  const index = nearestGlass(point || p, pans);
+  if (index < 0) return;
+  G.guide = { index, rocks: glassObstacles(map.obstacles, SIM.K.SKIM_RADIUS) };
+}
+$('compass').onclick = () => glide();
+mini.addEventListener('click', e => {
+  const bounds = mini.getBoundingClientRect();
+  const world = f => (f * mini.width - MAP_PAD) * WORLD / (mini.width - MAP_PAD * 2);
+  glide({ x: world((e.clientX - bounds.left) / bounds.width), y: world((e.clientY - bounds.top) / bounds.height) });
+});
 $('noiseSegs').innerHTML = '<i></i>'.repeat(10);
 let liveKey = '';
 const liveLast = new Map();
@@ -595,6 +610,7 @@ function updateHud() {
   $('timer').classList.toggle('urgent', hunt && !!s.ll);
   $('timer').classList.toggle('drop', drop);
   $('cSk').textContent = s.sk ?? '-';
+  $('skLabel').textContent = s.sk === 1 ? 'skimmer' : 'skimmers';
   $('cBw').textContent = s.bw ?? '-';
   $('counter').classList.toggle('hidden', !(hunt || drop));
   $('lastLight').classList.toggle('hidden', !(hunt && s.ll));
@@ -606,7 +622,10 @@ function updateHud() {
   $('burrowHud').classList.toggle('hidden', !showBurrow);
   mini.classList.toggle('blind', role === 1);
   $('compass').classList.toggle('hidden', !showSkim);
-  $('compass').setAttribute('aria-pressed', G.guide);
+  if (!showSkim) G.guide = null;
+  mini.classList.toggle('selectable', showSkim);
+  $('compass').setAttribute('aria-pressed', !!G.guide);
+  $('guideLabel').textContent = G.guide ? 'Cancel' : 'To glass';
   if (showSkim) {
     const shield = me.shield ?? 0;
     $('shieldLabel').textContent = me.guard ? 'Guard' : shield < 0 ? 'Spent' : shield === SIM.K.SHIELD_CHARGE ? 'Armed' : 'Shield';
@@ -734,7 +753,7 @@ function setScoreboard(v) { sbOpen = v; $('scoreboard').classList.toggle('hidden
 // ---------- minimap
 function drawMinimap(players, now) {
   if (!latest || !map) return;
-  const S = mini.width, pad = 11, k = (S - pad * 2) / WORLD, s = latest, blind = G.role === 1;
+  const S = mini.width, pad = MAP_PAD, k = (S - pad * 2) / WORLD, s = latest, blind = G.role === 1;
   const pans = pansNow().pans;
   mctx.clearRect(0, 0, S, S);
   mctx.save();
@@ -752,6 +771,12 @@ function drawMinimap(players, now) {
     for (const t of s.th || []) {
       const r = 4 + 3 * ((now * 3) % 1);
       mctx.strokeStyle = 'rgba(111,227,238,0.9)'; mctx.lineWidth = 1.2; mctx.beginPath(); mctx.arc(t[0] * k, t[1] * k, r, 0, Math.PI * 2); mctx.stroke();
+    }
+    const goal = G.guide && pans[G.guide.index];
+    if (goal && net.pred) {
+      mctx.strokeStyle = '#adfffe'; mctx.lineWidth = 2; mctx.beginPath();
+      mctx.moveTo(net.pred.x * k, net.pred.y * k); mctx.lineTo(goal.x * k, goal.y * k); mctx.stroke();
+      mctx.beginPath(); mctx.arc(goal.x * k, goal.y * k, goal.r * k + 3, 0, Math.PI * 2); mctx.stroke();
     }
     // recent cracks and eruptions
     for (const w of G.warns) {
@@ -800,6 +825,7 @@ const input = { a: 0, brake: false, b: false, dash: false, flare: false, thump: 
 const steering = new Steering(GROUND_SCALE_Y);
 let brakeKey = false, brakePointer = false, mouseDown = false, spaceDown = false, touchBoost = false;
 function resetControls(angle = steering.angle) {
+  G.guide = null;
   steering.reset(angle);
   stick = null;
   brakeKey = brakePointer = input.brake = mouseDown = spaceDown = touchBoost = false;
@@ -809,6 +835,7 @@ function resetControls(angle = steering.angle) {
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
 const burrowing = () => !run && G.role === 1;
 function point(e) {
+  G.guide = null;
   steering.point(e.clientX - innerWidth / 2, e.clientY - innerHeight / 2);
 }
 $('game').addEventListener('mousemove', point);
@@ -822,7 +849,7 @@ addEventListener('blur', () => resetControls());
 addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
-  if (steering.key(e.code, true)) { e.preventDefault(); return; }
+  if (steering.key(e.code, true)) { G.guide = null; e.preventDefault(); return; }
   if (run && e.code === 'KeyR' && !e.repeat) { startRun(); return; }
   if (run && e.code === 'Tab') { e.preventDefault(); return; }
   if (e.code === 'KeyX') brakeKey = true;
@@ -830,7 +857,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.dash = true;
-  if (e.code === 'KeyG') G.guide = !G.guide;
+  if (e.code === 'KeyG') glide();
   if (e.code === 'KeyF') input.flare = true;
   if (e.code === 'KeyQ') input.thump = true;
   if (e.code === 'KeyE' && burrowing()) input.erupt = true;
@@ -870,7 +897,7 @@ const touch = e => {
   const len = Math.hypot(dx, dy);
   const k = 34 / Math.max(34, len);
   stick.dx = dx * k; stick.dy = dy * k;
-  if (len >= 9) steering.point(dx * 2, dy * 2);
+  if (len >= 9) { G.guide = null; steering.point(dx * 2, dy * 2); }
 };
 for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game').addEventListener(t, touch, { passive: false });
 
@@ -879,6 +906,12 @@ for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game'
 function pumpInput() {
   if (current !== 'game' || (!run && !net.pred) || document.hidden) return;
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
+  if (G.guide) {
+    const pan = pansNow().pans[G.guide.index];
+    const angle = glassHeading(net.pred, pan, G.guide.rocks, SIM.K.SKIM_RADIUS);
+    if (angle === null || steering.keys.size) G.guide = null;
+    else steering.angle = angle;
+  }
   input.a = steering.angle;
   input.brake = !burrowing() && !input.b && (brakeKey || brakePointer);
   $('abBrake').classList.toggle('pressed', input.brake);
@@ -930,11 +963,9 @@ function drawCourse(w, h, now) {
     rctx.restore();
   }
   if (G.danger || G.guide) {
-    let pan, distance = Infinity;
-    for (const g of pansNow().pans) {
-      const d = Math.hypot(g.x - p.x, g.y - p.y) - g.r;
-      if (d < distance) { pan = g; distance = d; }
-    }
+    const pans = pansNow().pans;
+    const pan = pans[G.guide?.index ?? nearestGlass(p, pans)];
+    const distance = pan && Math.hypot(pan.x - p.x, pan.y - p.y) - pan.r;
     if (pan && distance > 0) {
       const angle = Math.atan2((pan.y - p.y) * GROUND_SCALE_Y, pan.x - p.x);
       rctx.save();
@@ -1072,7 +1103,7 @@ function startRun(course = run.map) {
   $('hud').classList.add('racing');
   $('skimHud').classList.remove('hidden');
   $('abDash').classList.remove('spent');
-  mini.classList.remove('blind');
+  mini.classList.remove('blind', 'selectable');
   show('game');
   $('raceBest').textContent = run.best ? seconds(run.best.ticks) : '—';
 }

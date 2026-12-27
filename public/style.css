@@ -219,6 +219,7 @@ dialog form { margin-top: 16px; }
 #blindOut span { font: 700 26px var(--condensed); font-variant-numeric: tabular-nums; }
 
 #minimap { position: absolute; bottom: 12px; right: 12px; width: 180px; height: 180px; border-radius: 12px; background: rgba(25, 26, 53, 0.78); border: 1px solid var(--line); }
+#minimap.selectable { pointer-events: auto; cursor: crosshair; touch-action: manipulation; }
 #minimap.blind { background: rgba(8, 6, 14, 0.82); border-color: rgba(224,87,59,0.35); }
 #bottomLeft { position: absolute; bottom: 14px; left: 12px; display: flex; gap: 8px; align-items: center; }
 .chip { border: 1px solid var(--line); background: var(--dusk-glass); border-radius: 999px; padding: 6px 12px; font-size: 13px; }

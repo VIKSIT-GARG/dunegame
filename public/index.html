@@ -173,7 +173,7 @@
   <div id="top">
     <div id="roundInfo"></div>
     <div id="timer"></div>
-    <div id="counter"><span class="sk"><b id="cSk">0</b> skimmers</span><i></i><span class="bw"><b id="cBw">0</b> hunger</span></div>
+    <div id="counter"><span class="sk"><b id="cSk">0</b> <span id="skLabel">skimmers</span></span><i></i><span class="bw"><b id="cBw">0</b> hunger</span></div>
     <div id="lastLight" class="hidden">Last light. The glass is cracking.</div>
     <div id="banner" class="hidden"></div>
   </div>
@@ -219,11 +219,11 @@
     <p class="muted">You can't break glass. Miss and you're stuck for a moment.</p>
   </div>
   <div id="live" aria-label="Live scores"><div class="head"><span>Scores</span><span id="liveRank"></span></div><ol id="liveList"></ol></div>
-  <canvas id="minimap" width="180" height="180"></canvas>
+  <canvas id="minimap" aria-label="Map" width="180" height="180"></canvas>
   <div id="bottomLeft">
     <button id="retryRun" class="chip">Retry <kbd>R</kbd></button>
     <button id="leaveGame" class="chip">Leave</button>
-    <button id="compass" class="chip hidden" aria-pressed="false">Find glass <kbd>G</kbd></button>
+    <button id="compass" class="chip hidden" aria-pressed="false"><span id="guideLabel">To glass</span> <kbd>G</kbd></button>
     <button id="copyLink2" class="chip hidden">Copy invite</button>
     <span id="count"></span>
     <span class="chip ghost"><kbd>WASD</kbd> or mouse to steer</span>

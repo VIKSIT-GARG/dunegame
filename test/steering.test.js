@@ -57,3 +57,24 @@ test('holding a course slides past a head-on rock without crossing it or changin
     if (offset) assert.equal(Math.sign(p.y - 900), Math.sign(offset));
   }
 });
+
+test('glass guidance aims for the nearest rim and clears paired boulders without changing the map', async () => {
+  const { nearestGlass, glassHeading, glassObstacles } = await import('../public/js/steering.js');
+  const { generateMap } = require('../src/shared/world');
+  const map = generateMap(K.WORLD, 2);
+  const p = { x: 146, y: 99, angle: -1.87, role: ROLE.SKIMMER, fuel: 100, dashT: 0 };
+  const obstacles = glassObstacles(map.obstacles, K.SKIM_RADIUS);
+  assert.ok(obstacles.length < map.obstacles.length);
+  assert.deepEqual(map, generateMap(K.WORLD, 2));
+  const pan = map.pans[nearestGlass(p, map.pans)];
+  assert.equal(pan.x, 346.1);
+  for (let i = 0; i < 180; i++) {
+    const a = glassHeading(p, pan, obstacles, K.SKIM_RADIUS);
+    if (a === null) break;
+    stepPlayer(p, { a }, 1 / K.TICK_RATE, map);
+  }
+  assert.ok(Math.hypot(p.x - pan.x, p.y - pan.y) <= pan.r - K.SKIM_RADIUS);
+  assert.ok(p.fuel < 100);
+  assert.equal(glassHeading(p, undefined, obstacles, K.SKIM_RADIUS), null);
+  assert.equal(nearestGlass({ x: 0, y: 0 }, [{ x: 100, y: 0, r: 20 }, { x: 110, y: 0, r: 40 }]), 1);
+});
