@@ -28,17 +28,28 @@ Everything is generated in code: there are no image or model files.
 | Volumetric light | A ray-marched pass through wind-blown dust, using a depth map from the sun so spires and ribs cut real light shafts. Accumulating samples over time cuts the noise about 4×, a depth-aware upsample stops halos at edges, and glowing objects light the dust. |
 | Color grading | ACES tone mapping, then one lookup into a 32³ LUT blended from five moods: calm dusk, final minute, storm, victory and death. Chromatic aberration kicks in on dashes and impacts and is off for reduced motion. Vignette and grain finish it. |
 
-**Settings** on the menu has four graphics presets (Low, Medium, High, Ultra). The game picks a starting
-preset from your GPU, and dynamic resolution lowers the render resolution on the fly to hold about 60 fps.
-Low drops the mirror and volumetric passes and uses a 3-level bloom. It should run on almost anything.
+Choose **Settings → Graphics** to switch between Lite (2D) and the four 3D presets
+(Low, Medium, High, Ultra). The game remembers your choice. Without a saved choice, it
+uses Lite when WebGL 2 is unavailable or a software renderer is detected. The 3D presets
+can lower resolution automatically. Low also reduces mesh detail and skips reflections
+and volumetric lighting.
+
+Press **F3** during play to see frame rate and ping. If the picture stutters, try Low or Lite.
+If movement looks smooth but pickups or attacks register late, check ping. The server
+decides when those actions land.
 
 ## How to play
 
 **As a skimmer**
-- **Mouse** steers. **Hold click or Space** to boost. Boosting is fast but loud and burns fuel.
+- Use **WASD**, **arrow keys**, the **mouse** or **touch** to steer. Up always means up the screen.
+  Hold two directions to turn diagonally. A held direction takes priority over the pointer.
+  Release to keep your course, then move the pointer to steer again.
+- The **cyan chevron** shows your requested direction. The minimap arrow shows your actual heading.
+  The glowing orange line marks the edge of the arena.
+- Hold **left click**, **Space** or **two fingers on the sand** to boost. Boosting is fast but loud and burns fuel.
 - **Everything you do makes noise.** The burrowers hear it as ripples. Cruising is quiet, boosting is
   loud, dashing and grabbing big fuel are very loud. Glass halves your noise.
-- **Fuel** drains all the time. Grab the crystals to refuel; run dry and you crawl.
+- **Fuel** drains all the time. Grab crystals to refuel. Below 20 fuel, a gold diamond points toward the nearest crystal. Run dry and you crawl.
 - **Glass pans are safe**: burrowers can't break through glass. But there's no fuel on them, and in
   the last minute they crack and shrink.
 - **Shift or right-click**: dash (costs fuel). **F**: flare, blinds nearby burrowers for 3 s (one per round).
@@ -57,6 +68,9 @@ skimmer eaten starts the next round as the Hunger.
 
 ## Why it feels smooth
 
+- The client samples controls on a timer and before rendering. Both use one clock to send
+  30 movement steps per second, even when the frame rate drops below 20 FPS. After a long stall,
+  the client catches up at most four steps at once.
 - **Client-side prediction**: your skimmer runs the same movement code as the server (`src/shared/sim.js`),
   so it reacts on the next frame. When the server's answer arrives, the client replays the inputs the server
   hasn't seen yet and blends away any small difference.
@@ -66,7 +80,7 @@ skimmer eaten starts the next round as the Hunger.
 
 ## Run it locally
 
-Needs Node.js 18 or newer, and a browser with WebGL 2 (any recent Chrome, Edge, Firefox or Safari).
+Needs Node.js 18 or newer and a modern browser. The 3D presets require WebGL 2.
 
 ```bash
 npm install
@@ -101,6 +115,8 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 - `src/server.js`: HTTP and WebSocket server. It also serves three.js from `node_modules`, so no CDN is needed.
 - `public/js/net.js`: client-side prediction and the snapshot interpolation buffer
 - `public/js/renderer.js`: the 3D renderer (three.js, WebGL 2), post-processing chain and graphics presets
+- `public/js/lite.js` draws the same game from above using Canvas 2D.
+- `public/js/steering.js` maps keyboard, mouse and touch directions to a shared heading.
 - `public/js/textures.js`: procedural PBR texture generator
 - `public/js/audio.js`: synthesized sound effects (WebAudio, no files)
 - `public/js/main.js`: menu, party lobby, networking, HUD and input

@@ -6,6 +6,9 @@ when time runs out wins the round. Matches are best of N rounds.
 
 Movement for both roles lives in `src/shared/sim.js` (`stepPlayer`, constants `K`, `ROLE`).
 It is shared by server and client prediction. Do not add randomness there.
+Skimmers turn at 12 rad/s (a right angle takes four 30 Hz steps). Head-on rock
+collisions divert some blocked movement sideways without changing the requested
+heading. Burrowers turn at 4.2 rad/s and ignore rocks.
 
 Everything not listed here (world generation, Play Now / Party matchmaking, lobby flow,
 bots filling seats, the renderer's look) stays as it is.
@@ -68,7 +71,11 @@ or after the final round `final` -> (party: `lobby`; public: new match `drop`).
 ## Inputs (client -> server), message `{t:'input', s, a, b, d, f, h, e}`
 `s` sequence, `a` target angle, `b` boost held, `d` dash pressed, `f` flare pressed,
 `h` thumper pressed, `e` erupt pressed (burrower). Pressed flags are edge-triggered and must
-survive the server's input-queue trimming (as dash did before).
+survive the server's input-queue trimming. Only send movement during active play
+(drop or hunt). The server clears any leftover queue at spawn. A timer and the
+render loop advance a single 30 Hz accumulator with monotonic elapsed time.
+A local fractional preview between ticks never consumes ability presses or
+changes the replay buffer.
 
 ## Visibility: two shared views per tick
 The server builds TWO shared JSON strings per tick and sends each client the one for its role,
@@ -125,8 +132,10 @@ rounds (3|5), startHunters (1|2), sabotage (bool), maxPlayers, reroll`.
   (skimmer) or erupt cooldown (burrower) with keys, skimmers-left counter, round x/N, timer,
   last-light warning, "you were eaten -> you hunt now" moment, round end and match standings,
   scoreboard (Tab). Party lobby shows the new settings.
-- Keys: mouse steer; hold left mouse/Space = boost; Shift/right-click = dash;
-  F = flare; Q = thumper; burrower: left click/Space = erupt.
+- Lite uses Canvas 2D and the same role-filtered snapshots, HUD and input pipeline as 3D.
+- Steer with WASD, arrows, mouse or one finger. Held directions override pointer movement.
+  Hold left mouse, Space or two fingers to boost. Shift or right-click dashes, F flares,
+  and Q deploys a thumper. Burrowers erupt with left click, Space, E or a second finger.
 
 ## Renderer API (contract between `main.js` and `renderer.js`)
 Unchanged: `buildWorld(world, map)`, `setQuality`, `resize`, `adaptResolution`, `quality`,
