@@ -1,4 +1,4 @@
-// Sandskimmers 3D renderer: "Glass Dunes at Dusk".
+// The Hunger 3D renderer: "Glass Dunes at Dusk", plus the burrower's blind view.
 // Features: procedural instancing, procedural PBR textures, planar reflections on the
 // glass pans, emissive bloom, ray-marched volumetric light through dust, color grading.
 import * as THREE from 'three';
@@ -47,15 +47,117 @@ function rng(seed) {
 }
 
 // ---------------------------------------------------------------- look constants
-const SUN_DIR = new THREE.Vector3(-0.5, 0.42, -0.76).normalize();   // direction *towards* the sun
+const SUN_DIR = new THREE.Vector3(-0.5, 0.42, -0.76).normalize();   // direction *towards* the sun (mutated by last light)
 const SUN_COLOR = new THREE.Color(1.0, 0.68, 0.42);
+const SUN_DAY = SUN_DIR.clone(), SUN_DUSK = new THREE.Vector3(-0.58, 0.16, -0.8).normalize();
+const SUN_COL_DAY = SUN_COLOR.clone(), SUN_COL_DUSK = new THREE.Color(1.0, 0.4, 0.18);
+
+// ---------------------------------------------------------------- the blind look
+// One uniform (0 = normal, 1 = burrower view) shared by every material that changes in
+// the blind view, and the live sonar ripples (x, z, radius, intensity) they all draw.
+const BLIND = { value: 0 };
+const MAX_RIP = 32;
+const RIPPLES = { value: Array.from({ length: MAX_RIP }, () => new THREE.Vector4()) };
+const RIPPLE_GLSL = `
+  uniform float uBlind;
+  uniform vec4 uRip[${MAX_RIP}];
+  // sum of expanding wavefronts at p; fill = soft disc inside the young, loud ones
+  float ripField(vec2 p, out float fill) {
+    float s = 0.0; fill = 0.0;
+    for (int i = 0; i < ${MAX_RIP}; i++) {
+      vec4 r = uRip[i];
+      if (r.w <= 0.0) continue;
+      vec2 d2 = p - r.xy;
+      if (abs(d2.x) > r.z + 40.0 || abs(d2.y) > r.z + 40.0) continue;
+      float d = length(d2);
+      float w = 2.5 + r.z * 0.05;
+      float x = (d - r.z) / w;
+      s += exp(-x * x) * r.w;
+      fill += (1.0 - smoothstep(0.0, r.z + 1.0, d)) * r.w;
+    }
+    return s;
+  }
+  vec3 ripColor(float rf, float fill, float line) {
+    // heat in the sand: amber fronts, white-hot where loud fronts overlap, brighter on contours
+    return vec3(1.7, 0.62, 0.22) * rf * (0.55 + line * 2.2) + vec3(1.2, 1.1, 1.0) * rf * rf * 0.35
+      + vec3(0.35, 0.09, 0.03) * fill * 0.22;
+  }`;
+// terrain in the blind view: near-black relief, contour lines every 3 units, ripples on top
+const BLIND_TERRAIN_GLSL = `
+  vec3 blindTerrain(vec3 lit, vec3 wp, float fused) {
+    float lum = dot(lit, vec3(0.299, 0.587, 0.114));
+    vec3 base = vec3(0.008, 0.011, 0.02) + vec3(0.022, 0.03, 0.05) * lum;
+    float c = wp.y / 3.0;
+    float fw = max(fwidth(c), 1e-4);
+    float line = 1.0 - clamp(abs(fract(c + 0.5) - 0.5) / (fw * 1.2), 0.0, 1.0);
+    float c5 = c / 5.0, fw5 = max(fwidth(c5), 1e-4);
+    float major = 1.0 - clamp(abs(fract(c5 + 0.5) - 0.5) / (fw5 * 1.6), 0.0, 1.0);
+    float keep = (1.0 - smoothstep(0.3, 0.8, fw)) * fused;     // fade where lines crowd and on the glass lips
+    line *= keep; major *= keep;
+    vec3 col = base + vec3(0.007, 0.03, 0.036) * line + vec3(0.02, 0.085, 0.1) * major;
+    float fill; float rf = ripField(wp.xz, fill);
+    col += ripColor(rf, fill, max(line, major));
+    return col;
+  }`;
+// glass pans: per-pan radius scale (cracking in last light), jagged broken edge, hot cracks
+const MAX_PANS = 8;
+const PAN_S = { value: new Array(MAX_PANS).fill(1) };
+const CRACK = { value: 0 };
+const PAN_GLSL = `
+  uniform float uCrack;
+  varying float vS;
+  float pH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  vec2 pH2(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
+  // distance to the nearest voronoi cell border (crack lines)
+  float crackLines(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    float d1 = 8.0, d2 = 8.0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 g = vec2(float(x), float(y));
+      vec2 o = pH2(i + g);
+      float d = length(g + o - f);
+      if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+    }
+    return d2 - d1;
+  }
+  // returns the edge coordinate against the CURRENT radius; discards the lost outer glass
+  float panEdge(float edge, vec3 wp) {
+    float e = edge / vS;
+    float jag = (pH(floor(wp.xz / 9.0)) * 0.6 + pH(floor(wp.xz / 23.0)) * 0.4) * 0.05 * uCrack;
+    if (e > 1.0 - jag) discard;
+    return e;
+  }
+  vec3 panCrack(vec3 c, float e, vec3 wp) {
+    if (uCrack <= 0.001) return c;
+    float band = smoothstep(0.72, 0.97, e);
+    float cl = crackLines(wp.xz / 16.0);
+    float line = smoothstep(0.06, 0.0, cl) * band;
+    c = mix(c, c * 0.35 + vec3(0.03, 0.02, 0.02), band * uCrack * 0.7);   // crazed, dull glass
+    c += vec3(5.0, 1.3, 0.3) * line * uCrack * (0.7 + 0.3 * sin(uTime * 3.0 + wp.x * 0.05));
+    return c;
+  }
+  vec3 panBlind(vec3 c, float e, vec3 wp) {
+    if (uBlind <= 0.001) return c;
+    // a dark no-go disc: faint diagonal hatching and a dull red rim
+    float hatch = smoothstep(0.42, 0.5, abs(fract((wp.x + wp.z) / 26.0) - 0.5));
+    vec3 b = vec3(0.004, 0.005, 0.009) + vec3(0.03, 0.012, 0.012) * hatch;
+    b += vec3(0.5, 0.1, 0.06) * smoothstep(0.9, 1.0, e) * 0.6;
+    float fill; float rf = ripField(wp.xz, fill);
+    b += ripColor(rf, fill, 0.0) * 0.6;
+    return mix(c, b, uBlind);
+  }`;
 const MARGIN = 1100;          // terrain beyond the arena edge
 const CAM_OFFSET = new THREE.Vector3(0, 540, 380);
+const SKIM_R = 18;            // skimmers are one fixed size now
+const WORM_R = 46;            // burrower body radius (visual)
+const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
+const WINDUP = 0.44;          // must match C.ERUPT_WINDUP on the server
 
 // Shader chunk: world-space triplanar texturing for instanced rocks (no UV seams)
 function triplanar(material, scale) {
   material.onBeforeCompile = shader => {
     shader.uniforms.uTriScale = { value: scale };
+    shader.uniforms.uBlind = BLIND;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vTpPos;\nvarying vec3 vTpN;')
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -72,6 +174,7 @@ function triplanar(material, scale) {
         varying vec3 vTpPos;
         varying vec3 vTpN;
         uniform float uTriScale;
+        uniform float uBlind;
         vec3 tpW() { vec3 w = pow(abs(normalize(vTpN)), vec3(4.0)); return w / (w.x + w.y + w.z); }
         vec4 tpSample(sampler2D t) {
           vec3 w = tpW(); vec3 p = vTpPos * uTriScale;
@@ -91,7 +194,15 @@ function triplanar(material, scale) {
           vec3 wn = normalize(nx * w.x + ny * w.y + nz * w.z);
           normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
         }
-        #endif`);
+        #endif`)
+      .replace('#include <opaque_fragment>', `if (uBlind > 0.001) {
+          // blind view: rocks are faint silhouettes, a cold rim against the dark
+          vec3 Vb = normalize(cameraPosition - vTpPos);
+          float rimB = pow(1.0 - abs(dot(normalize(vTpN), Vb)), 2.5);
+          vec3 sil = vec3(0.006, 0.008, 0.014) + vec3(0.05, 0.12, 0.15) * rimB;
+          outgoingLight = mix(outgoingLight, sil, uBlind);
+        }
+        #include <opaque_fragment>`);
   };
   material.customProgramCacheKey = () => 'triplanar';
   return material;
@@ -190,7 +301,6 @@ export class Renderer {
     this.players = new Map();
     this.heightCache = new Map();
     this.particles = [];
-    this.trails = [];
 
     this.texSize = 512;
     this.tex = {
@@ -229,19 +339,20 @@ export class Renderer {
   makeSky() {
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false,
-      uniforms: { uSun: { value: SUN_DIR }, uSunCol: { value: SUN_COLOR } },
+      uniforms: { uSun: { value: SUN_DIR }, uSunCol: { value: SUN_COLOR }, uDusk: { value: 0 }, uBlind: BLIND },
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position.z = gl_Position.w; }`,
-      fragmentShader: `varying vec3 vDir; uniform vec3 uSun; uniform vec3 uSunCol;
+      fragmentShader: `varying vec3 vDir; uniform vec3 uSun; uniform vec3 uSunCol; uniform float uDusk, uBlind;
         void main(){
           vec3 d = normalize(vDir);
           float h = d.y;
-          vec3 horizon = vec3(1.05, 0.52, 0.30) * 1.3;
-          vec3 zenith = vec3(0.09, 0.13, 0.30);
+          vec3 horizon = mix(vec3(1.05, 0.52, 0.30) * 1.3, vec3(1.25, 0.34, 0.14) * 1.15, uDusk);
+          vec3 zenith = mix(vec3(0.09, 0.13, 0.30), vec3(0.06, 0.05, 0.16), uDusk);
           vec3 ground = vec3(0.35, 0.20, 0.13);
           vec3 c = h > 0.0 ? mix(horizon, zenith, pow(h, 0.45)) : mix(horizon, ground, pow(-h, 0.4));
           float s = max(dot(d, uSun), 0.0);
           c += uSunCol * (pow(s, 16.0) * 0.3 + pow(s, 120.0) * 0.8);
           c += uSunCol * smoothstep(0.9993, 0.9997, s) * 40.0;     // sun disc: blooms
+          c = mix(c, vec3(0.004, 0.005, 0.01) + vec3(0.04, 0.012, 0.01) * pow(1.0 - abs(h), 6.0), uBlind);
           gl_FragColor = vec4(c, 1.0);
         }`,
     });
@@ -327,7 +438,7 @@ export class Renderer {
             if (lc.x > 0.0 && lc.x < 1.0 && lc.y > 0.0 && lc.y < 1.0 && lc.z < 1.0) lit = step(lc.z - 0.0015, texture2D(tLight, lc.xy).r);
             float a = dens * stepL;
             vec3 glow = vec3(0.0);
-            for (int k = 0; k < 4; k++) {        // relic and burrower throats light the dust around them
+            for (int k = 0; k < 4; k++) {        // flares and burrower throats light the dust around them
               vec4 gl = uGlow[k];
               if (gl.w <= 0.0) continue;
               vec3 dg = p - gl.xyz;
@@ -372,10 +483,10 @@ export class Renderer {
 
     this.composer = new EffectComposer(r);
     this.compositePass = new ShaderPass({
-      uniforms: { tScene: { value: null }, tVol: { value: null }, tDepth: { value: null }, uVolOn: { value: 1 }, uFogOn: { value: 0 },
+      uniforms: { tScene: { value: null }, tVol: { value: null }, tDepth: { value: null }, uVolOn: { value: 1 }, uFogOn: { value: 0 }, uBlind: { value: 0 },
         uVolSize: { value: new THREE.Vector2(1, 1) }, uNear: { value: 1 }, uFar: { value: 10000 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vUv; uniform sampler2D tScene, tVol, tDepth; uniform float uVolOn, uFogOn, uNear, uFar;
+      fragmentShader: `varying vec2 vUv; uniform sampler2D tScene, tVol, tDepth; uniform float uVolOn, uFogOn, uNear, uFar, uBlind;
         uniform vec2 uVolSize;
         float lin(float d){ float z = d * 2.0 - 1.0; return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear)); }
         // depth-aware upsample: of the 4 low-res texels around this pixel, trust the ones whose
@@ -399,30 +510,32 @@ export class Renderer {
           vec3 c = s.rgb;
           if (uVolOn > 0.5) { vec4 v = volUp(); c = s.rgb * v.a + v.rgb; }
           else if (uFogOn > 0.5) { float f = smoothstep(0.2, 1.0, 1.0 - vUv.y) * 0.0 + (1.0 - vUv.y) * 0.12 + 0.05;
-            c = mix(c, vec3(0.9, 0.55, 0.32), f * 0.55); }
+            c = mix(c, vec3(0.9, 0.55, 0.32), f * 0.55 * (1.0 - uBlind)); }
           gl_FragColor = vec4(c, 1.0); }`,
     }, 'none');
     // ShaderPass clones its uniforms (render-target textures can't be cloned), so assign after
     this.compositePass.uniforms.tScene.value = this.sceneRT.texture;
     this.compositePass.uniforms.tVol.value = this.volHist[0].texture;
     this.compositePass.uniforms.tDepth.value = this.sceneRT.depthTexture;
+    this.compositePass.uniforms.uBlind = BLIND;
     this.bloomPass = new DualBloomPass({ strength: 0.55, threshold: 1.05, knee: 0.7, levels: 6, dirt: makeLensDirt(256), dirtAmount: 0 });
     // grading: exposure, white balance and ACES tone mapping stay analytic (they need the HDR
     // range); everything after is one lookup into a 3D LUT blended from the current moods
     this.moodLUT = new MoodLUT();
     this.reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.ca = 0;
-    this.moodW = { final: 0, storm: 0, victory: 0, death: 0 };
+    this.moodW = { final: 0, storm: 0, victory: 0, death: 0, blind: 0 };
     this.gradePass = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null }, tLUT: { value: null }, uExposure: { value: 1.0 },
         uWB: { value: new THREE.Vector3(1.03, 1.0, 0.95) }, uVignette: { value: 0.42 }, uGrain: { value: 0.035 },
         uTime: { value: 0 }, uStorm: { value: 0 }, uDeath: { value: 0 }, uFlash: { value: 0 }, uCA: { value: 0 },
+        uBlind: BLIND, uWhite: { value: 0 },
       },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `precision highp sampler3D;
         varying vec2 vUv; uniform sampler2D tDiffuse; uniform sampler3D tLUT;
-        uniform float uExposure, uVignette, uGrain, uTime, uFlash, uCA;
+        uniform float uExposure, uVignette, uGrain, uTime, uFlash, uCA, uBlind, uWhite;
         uniform vec3 uWB;
         vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
         float hash(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -438,9 +551,10 @@ export class Renderer {
           vec3 g = pow(c, vec3(1.0 / 2.2));                       // display space
           const float N = 32.0;
           g = texture(tLUT, g * ((N - 1.0) / N) + 0.5 / N).rgb;    // sample texel centres
-          g *= 1.0 - uVignette * dot(q, q) * 2.0;
+          g *= 1.0 - (uVignette + uBlind * 0.55) * dot(q, q) * 2.0;
           g = mix(g, vec3(1.0, 0.75, 0.55), uFlash * 0.35);
-          g += (hash(vUv * 1000.0 + fract(uTime) * 100.0) - 0.5) * uGrain;
+          g += (hash(vUv * 1000.0 + fract(uTime) * 100.0) - 0.5) * (uGrain + uBlind * 0.03);
+          g = mix(g, vec3(1.0, 0.97, 0.92), uWhite);              // flared: white-out
           gl_FragColor = vec4(clamp(g, 0.0, 1.0), 1.0);
         }`,
     });
@@ -564,7 +678,6 @@ export class Renderer {
       exhaust: new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.4, 0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       // dashing plumes run white-hot so the bloom flares around them
       exhaustDash: new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 8, 4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
-      shield: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 1.2, 1.6), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }),
       canopy: new THREE.MeshStandardMaterial({ color: 0x0a1a22, roughness: 0.04, metalness: 0.2, envMapIntensity: 2.5, emissive: 0x0a3040, emissiveIntensity: 0.6 }),
     };
     t.rock.normalMap.repeat.set(3, 3);
@@ -605,7 +718,6 @@ export class Renderer {
       engine: new THREE.CylinderGeometry(0.15, 0.19, 0.62, 16).rotateZ(Math.PI / 2),
       nozzle: new THREE.CircleGeometry(0.14, 16).rotateY(-Math.PI / 2),
       plume: new THREE.ConeGeometry(0.15, 1, 14, 1, true).rotateZ(Math.PI / 2).translate(-0.5, 0, 0),
-      shield: new THREE.SphereGeometry(1.45, 24, 16),
       glowPlane: new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
       grassTuft: (() => {
         // 6 tapered blades leaning outwards; tips higher than 1 sway the most
@@ -661,20 +773,6 @@ export class Renderer {
     this.ringPool = [];
     this.geo.ring = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 
-    // relic: a slowly turning glass-and-gold artifact with a light beam
-    this.relic = new THREE.Group();
-    this.relic.add(new THREE.Mesh(new THREE.OctahedronGeometry(16, 0), new THREE.MeshStandardMaterial({
-      color: 0x221a10, metalness: 1, roughness: 0.2, emissive: new THREE.Color(2.4, 1.5, 0.35), emissiveIntensity: 1 })));
-    this.relic.add(new THREE.Mesh(new THREE.TorusGeometry(24, 1.6, 8, 40), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2, 0.6) })));
-    this.relic.visible = false;
-    this.scene.add(this.relic);
-    this.relicBeam = new THREE.Mesh(new THREE.CylinderGeometry(10, 26, 700, 20, 1, true).translate(0, 350, 0),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.1, 0.35), transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-    this.relicBeam.visible = false;
-    this.relicBeam.layers.set(DETAIL);
-    this.scene.add(this.relicBeam);
-    this.meteorFx = [];
-
     // sand burst particles
     this.particleMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
       new THREE.MeshStandardMaterial({ roughness: 0.9 }), 800);
@@ -690,27 +788,34 @@ export class Renderer {
     this.mounds.frustumCulled = false;
     this.mounds.count = 0;
     this.scene.add(this.mounds);
-    this.burrowerFx = [];
 
-    // storm wall
-    this.storm = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 160, 1, true).translate(0, 0.5, 0), new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vUv; uniform float uTime;
-        float h(vec2 p){ return fract(sin(dot(p, vec2(41.1, 289.3))) * 43758.5); }
-        float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-          return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
-        void main(){
-          vec2 p = vec2(vUv.x * 160.0, vUv.y * 6.0);
-          float f = n(p + vec2(uTime * 3.0, -uTime * 0.6)) * 0.55 + n(p * 2.3 + vec2(uTime * 5.0, 0.0)) * 0.3 + n(p * 5.0 - uTime * 2.0) * 0.15;
-          float a = smoothstep(1.0, 0.0, vUv.y) * (0.35 + f * 0.9);
-          gl_FragColor = vec4(vec3(2.2, 0.85, 0.32) * a, a);
-        }`,
-    }));
-    this.storm.frustumCulled = false;
-    this.storm.visible = false;
-    this.scene.add(this.storm);
+    // under-sand glow for burrowers in the blind view: heads and their fading trails
+    this.burrowGlow = new THREE.InstancedMesh(this.geo.glowPlane,
+      new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 600);
+    this.burrowGlow.setColorAt(0, new THREE.Color());
+    this.burrowGlow.frustumCulled = false;
+    this.burrowGlow.count = 0;
+    this.scene.add(this.burrowGlow);
+    this.burrowers = new Map();   // id -> { disc, worm, ... } per burrower player
+    this.rips = [];               // live sonar ripples
+    this.emberCol = new THREE.Color(9, 4.2, 1.6);
+    this.discPool = []; this.wormPool = [];
+    this.cracks = [];             // transient warn cracks from warn(x, y)
+
+    // thumpers: a post with a pounding head (pooled)
+    this.thumpers = [];
+    this.geo.thPost = new THREE.CylinderGeometry(2.2, 3.2, 34, 10).translate(0, 17, 0);
+    this.geo.thHead = mergeGeometries([new THREE.CylinderGeometry(8, 8, 7, 14).translate(0, 3.5, 0), new THREE.CylinderGeometry(4, 6, 4, 10).translate(0, -2, 0)]);
+    this.geo.thFeet = mergeGeometries([0, 1, 2].map(k => new THREE.BoxGeometry(22, 1.6, 2.4).translate(9, 0.8, 0).rotateY(k * 2.094)));
+    this.mat.thMetal = new THREE.MeshStandardMaterial({ color: 0x3a342e, metalness: 0.85, roughness: 0.45 });
+    this.mat.thLamp = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 1.6, 0.4) });
+
+    // flares: a white-hot ember with a halo that rises, hangs and lights the area
+    this.flares = [];
+    this.flareLight = new THREE.PointLight(new THREE.Color(1, 0.62, 0.38), 0, 1400, 1);
+    this.scene.add(this.flareLight);
+    this.glows = [];              // transient dust glows (eruptions, flares) for the volumetrics
+    this.recentPicks = [];
   }
 
   // Sparkling grains: a sparse grid of tiny facets, each with its own random normal. A facet
@@ -719,9 +824,13 @@ export class Renderer {
     material.onBeforeCompile = sh => {
       sh.uniforms.uGlint = this.glintUniform;
       sh.uniforms.uSunDir = { value: SUN_DIR };
+      sh.uniforms.uBlind = BLIND;
+      sh.uniforms.uRip = RIPPLES;
       sh.vertexShader = 'varying vec3 vGW;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
         '#include <worldpos_vertex>\n vGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + RIPPLE_GLSL + BLIND_TERRAIN_GLSL + '\n' + sh.fragmentShader
+        .replace('#include <opaque_fragment>', 'if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r)), uBlind);\n#include <opaque_fragment>')
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         if (uGlint > 0.0) {
           vec3 cell = floor(vGW * 0.3);
           // sin-free hash (stable at large world coordinates)
@@ -781,6 +890,7 @@ export class Renderer {
     if (this.worldGroup) { this.scene.remove(this.worldGroup); this.worldGroup.traverse(o => o.geometry && o.geometry.dispose()); }
     if (this.reflector) { this.scene.remove(this.reflector); this.reflector.dispose(); this.reflector = null; }
     this.W = world; this.map = map; this.heightCache.clear();
+    PAN_S.value.fill(1); CRACK.value = 0;
     const g = this.worldGroup = new THREE.Group();
     this.scene.add(g);
     const R = rng(map.seed || 1);
@@ -827,11 +937,14 @@ export class Renderer {
     g.add(mirrorTerrain);
 
     // glass pans: ONE planar reflector made of every pan's disc (they share a plane)
-    const discs = map.pans.map(p => {
-      const c = new THREE.CircleGeometry(p.r, 96);
+    const discs = map.pans.map((p, pi) => {
+      // concentric rings so the cracked band and the shrinking edge interpolate smoothly
+      const c = new THREE.RingGeometry(0.001, p.r, 96, 6);
       const edge = new Float32Array(c.attributes.position.count);
       for (let i = 0; i < edge.length; i++) edge[i] = Math.hypot(c.attributes.position.getX(i), c.attributes.position.getY(i)) / p.r;
       c.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
+      c.setAttribute('aPan', new THREE.BufferAttribute(new Float32Array(edge.length).fill(Math.min(pi, MAX_PANS - 1)), 1));
+      c.deleteAttribute('uv'); c.deleteAttribute('normal');
       c.translate(p.x, -p.y, 0);
       return c;
     });
@@ -841,12 +954,16 @@ export class Renderer {
       const panGeo = mergeGeometries(discs);
       // cheap glass for Low/Medium: sky-tinted fresnel, no mirror pass
       this.glassCheap = new THREE.Mesh(panGeo.clone(), new THREE.ShaderMaterial({
-        uniforms: { tNormal: { value: this.tex.glass }, uTime: this.glassTime, uWake: { value: this.wakeData } },
-        vertexShader: `attribute float aEdge; varying vec3 vWorld; varying float vEdge;
-          void main(){ vEdge = aEdge; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+        uniforms: { tNormal: { value: this.tex.glass }, uTime: this.glassTime, uWake: { value: this.wakeData },
+          uBlind: BLIND, uRip: RIPPLES, uPanS: PAN_S, uCrack: CRACK },
+        vertexShader: `attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}]; varying vec3 vWorld; varying float vEdge; varying float vS;
+          void main(){ vEdge = aEdge; vS = uPanS[int(aPan + 0.5)]; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
         fragmentShader: `uniform sampler2D tNormal; varying vec3 vWorld; varying float vEdge;
           ${WAKE_GLSL}
+          ${RIPPLE_GLSL}
+          ${PAN_GLSL}
           void main(){
+            float e = panEdge(vEdge, vWorld);
             vec3 n = texture2D(tNormal, vWorld.xz / 260.0 + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
             vec2 wk = wakeSlope(vWorld.xz);
             vec3 V = normalize(cameraPosition - vWorld);
@@ -856,9 +973,10 @@ export class Renderer {
             // wake crests catch the low sun as thin ember lines
             vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
             c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
-            float rim = smoothstep(0.93, 1.0, vEdge);
+            float rim = smoothstep(0.93, 1.0, e);
             c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);
-            c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, vEdge) * (1.0 - rim) * 0.25;
+            c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, e) * (1.0 - rim) * 0.25;
+            c = panBlind(panCrack(c, e, vWorld), e, vWorld);
             gl_FragColor = vec4(c, 1.0);
           }`,
       }));
@@ -873,27 +991,30 @@ export class Renderer {
           uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
             tNormal: { value: this.tex.glass }, uTime: { value: 0 }, uWake: { value: null },
             tMirrorDepth: { value: null }, uNear: { value: 1 }, uFar: { value: 10000 }, uTexel: { value: new THREE.Vector2() },
-            uShimmer: { value: 0 } },
-          vertexShader: `uniform mat4 textureMatrix; attribute float aEdge;
-            varying vec4 vUv; varying vec3 vWorld; varying float vEdge;
-            void main(){ vUv = textureMatrix * vec4(position, 1.0); vEdge = aEdge;
+            uShimmer: { value: 0 }, uBlind: { value: 0 }, uRip: { value: null }, uPanS: { value: null }, uCrack: { value: 0 } },
+          vertexShader: `uniform mat4 textureMatrix; attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}];
+            varying vec4 vUv; varying vec3 vWorld; varying float vEdge; varying float vS;
+            void main(){ vUv = textureMatrix * vec4(position, 1.0); vEdge = aEdge; vS = uPanS[int(aPan + 0.5)];
               vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz;
               gl_Position = projectionMatrix * viewMatrix * w; }`,
           fragmentShader: `uniform vec3 color; uniform sampler2D tDiffuse, tNormal, tMirrorDepth;
             uniform float uNear, uFar, uShimmer; uniform vec2 uTexel;
             varying vec4 vUv; varying vec3 vWorld; varying float vEdge;
             ${WAKE_GLSL}
+            ${RIPPLE_GLSL}
+            ${PAN_GLSL}
             float viewDist(vec2 uv) {
               float z = texture2D(tMirrorDepth, uv).x * 2.0 - 1.0;
               return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));
             }
             void main(){
+              float e = panEdge(vEdge, vWorld);
               vec2 nuv = vWorld.xz / 260.0;
               vec3 n = texture2D(tNormal, nuv + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
               vec3 n2 = texture2D(tNormal, nuv * 2.7 - vec2(0.0, uTime * 0.006)).xyz * 2.0 - 1.0;
               vec2 dist = (n.xy + n2.xy * 0.5) * 0.018 + wakeSlope(vWorld.xz) * 0.03;
               // heat shimmer just inside the fused rim
-              dist += uShimmer * smoothstep(0.78, 0.97, vEdge) * vec2(sin(vWorld.x * 0.08 + uTime * 5.0), cos(vWorld.z * 0.09 + uTime * 4.3)) * 0.006;
+              dist += uShimmer * smoothstep(0.78, 0.97, e) * vec2(sin(vWorld.x * 0.08 + uTime * 5.0), cos(vWorld.z * 0.09 + uTime * 4.3)) * 0.006;
               vec2 ruv = vUv.xy / vUv.w + dist;
               // glossy reflection: the further the reflected surface is from the glass, the
               // wider the blur (crisp where a hull touches its reflection, soft for tall spires)
@@ -919,9 +1040,10 @@ export class Renderer {
               vec2 wk = wakeSlope(vWorld.xz);
               vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
               c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
-              float rim = smoothstep(0.93, 1.0, vEdge);
+              float rim = smoothstep(0.93, 1.0, e);
               c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);               // hot fused rim (blooms a little)
-              c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, vEdge) * (1.0 - rim) * 0.25;
+              c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, e) * (1.0 - rim) * 0.25;
+              c = panBlind(panCrack(c, e, vWorld), e, vWorld);
               gl_FragColor = vec4(c, 1.0);
             }`,
         },
@@ -931,6 +1053,7 @@ export class Renderer {
       gu.tNormal.value = this.tex.glass;
       gu.uWake.value = this.wakeData;
       gu.uTime = this.glassTime;
+      gu.uBlind = BLIND; gu.uRip = RIPPLES; gu.uPanS = PAN_S; gu.uCrack = CRACK;
       const mrt = this.reflector.getRenderTarget();
       mrt.depthTexture = new THREE.DepthTexture(mrt.width, mrt.height);
       gu.tMirrorDepth.value = mrt.depthTexture;
@@ -962,6 +1085,8 @@ export class Renderer {
     const nearRock = (x, z, pad) => map.obstacles.some(o => Math.hypot(x - o.x, z - o.y) < o.r + pad);
     const org = -MARGIN, span = world + MARGIN * 2;
     this.densityMeshes = [];
+    this.blindHide = [];          // small detail that the blind view drops
+    this.blindHidden = false;
     const chunked = (geo, mat, items, put, opts = {}) => {
       // only heavy types are worth splitting: each chunk costs a draw call per pass
       const CH = opts.grid || 1, cs = span / CH;
@@ -979,7 +1104,7 @@ export class Renderer {
         m.computeBoundingSphere();
         if (opts.shadow) { m.castShadow = true; m.receiveShadow = true; onLayer1(m); }
         if (opts.receive) m.receiveShadow = true;
-        if (opts.detail) detail(m);
+        if (opts.detail) { detail(m); this.blindHide.push(m); }
         if (opts.density) { m.userData.total = list.length; this.densityMeshes.push(m); }
         g.add(m);
         out.push(m);
@@ -1154,7 +1279,7 @@ export class Renderer {
     });
     const hull = new THREE.Mesh(this.geo[['hull', 'hull1', 'hull2'][hullType % 3]], hullMat);
     const canopy = new THREE.Mesh(this.geo.canopy, this.mat.canopy);
-    const engMat = new THREE.MeshStandardMaterial({ color: 0x2a2a30, metalness: 0.9, roughness: 0.35 });
+    const engMat = this.mat.engine || (this.mat.engine = new THREE.MeshStandardMaterial({ color: 0x2a2a30, metalness: 0.9, roughness: 0.35 }));
     const glowCol = new THREE.Color(color).lerp(new THREE.Color(1, 0.7, 0.4), 0.5);
     const nozzleMat = new THREE.MeshBasicMaterial({ color: glowCol.clone().multiplyScalar(3) });
     grp.add(hull, canopy);
@@ -1167,40 +1292,23 @@ export class Renderer {
     // only the hull casts shadows and blocks god rays: small parts aren't worth extra passes
     hull.castShadow = true; hull.layers.enable(1);
     hull.receiveShadow = true;
-    const shield = new THREE.Mesh(this.geo.shield, this.mat.shield);
-    grp.add(shield);
-    const relicMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), this.relic.children[0].material);
-    relicMesh.position.set(-0.1, 1.1, 0);
-    relicMesh.visible = false;
-    grp.add(relicMesh);
-    const ring = new THREE.Mesh(this.geo.ring, new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uP: { value: 0 }, uTime: { value: 0 }, uCol: { value: new THREE.Color(color) } },
-      vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vP; uniform float uP, uTime; uniform vec3 uCol;
-        void main(){ float d = length(vP); if (d > 1.0) discard;
-          float a = atan(vP.y, vP.x) / 6.28318 + 0.5;
-          float band = smoothstep(0.8, 0.86, d) * smoothstep(1.0, 0.94, d);
-          float fill = step(a, uP);
-          vec3 c = mix(vec3(0.2, 0.5, 0.6) * 0.5, vec3(0.6, 2.2, 2.6), fill) * band;
-          c += vec3(0.4, 1.2, 1.4) * smoothstep(0.8, 0.0, d) * 0.08 * (0.6 + 0.4 * sin(uTime * 8.0));
-          gl_FragColor = vec4(c, band * (0.4 + fill * 0.6)); }`,
-    }));
-    ring.visible = false;
-    ring.frustumCulled = false;
-    this.scene.add(ring);
     const under = new THREE.Mesh(this.geo.glowPlane, new THREE.MeshBasicMaterial({
       map: this.tex.glow, color: new THREE.Color(color).multiplyScalar(0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     this.scene.add(grp, under);
-    return { grp, hullMat, nozzleMat, glowCol, plumes, shield, under, ring, relicMesh, x: 0, z: 0, a: 0, s: 0, bank: 0, turn: 0,
-      alive: false, trailT: 0, init: false };
+    return { role: 0, grp, hullMat, nozzleMat, glowCol, plumes, under, x: 0, z: 0, a: 0, R: SKIM_R, bank: 0, turn: 0,
+      alive: true, trailT: 0, init: false };
+  }
+
+  dropPlayer(id, s) {
+    if (s.role === 0) { this.scene.remove(s.grp, s.under); s.hullMat.dispose(); s.nozzleMat.dispose(); s.under.material.dispose(); }
+    this.players.delete(id);
   }
 
   // ------------------------------------------------------------ effects
   burst(x, z, color, n = 40, power = 1) {
     const base = this.burstCol.set(color);
-    const y = this.heightAt(x, z);
+    const y = this.groundY(x, z);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2, sp = (120 + Math.random() * 260) * power;
       this.tmpCol.copy(base).offsetHSL(0, 0, (Math.random() - 0.5) * 0.2);
@@ -1212,45 +1320,195 @@ export class Renderer {
   shake(amount) { this.shakeAmt = Math.max(this.shakeAmt, amount); this.ca = Math.max(this.ca, Math.min(1, amount / 22)); }
   flashOnce(amount) { this.flash = Math.max(this.flash, amount); }
 
+  // ground height, glass pans (at their current, cracked radius) are flat
+  onGlass(x, z) {
+    if (!this.map) return false;
+    const pans = this.map.pans;
+    for (let i = 0; i < pans.length; i++) {
+      const pn = pans[i], r = pn.r * (PAN_S.value[i] ?? 1);
+      if ((x - pn.x) ** 2 + (z - pn.y) ** 2 < r * r) return true;
+    }
+    return false;
+  }
+  groundY(x, z) { return this.onGlass(x, z) ? 0.6 : this.heightAt(x, z); }
+
+  // ---- one-shot event effects (called by main.js on server events)
+  warn(x, y) {
+    let c = this.cracks.find(o => !o.on);
+    if (!c) { c = { disc: this.takeDisc(), on: false }; this.cracks.push(c); }
+    c.on = true; c.x = x; c.z = y; c.t = 0;
+    this.placeDisc(c.disc, x, y);
+    c.disc.visible = true;
+  }
+
+  erupt(x, y, hit) {
+    this.burst(x, y, '#c8945a', 90, 1.4);
+    this.burst(x, y, '#7a4e2c', 40, 0.8);
+    if (hit) this.burst(x, y, '#ff5a3a', 34, 1.1);
+    this.ring(x, y, ERUPT_R * 1.35, '#ffb070', 0.55, 0.22);
+    this.ring(x, y, ERUPT_R * 2.6, '#ff7040', 0.95, 0.05);
+    this.addGlow(x, y, 50, 4, 1.4, 0.4, 1.4, 1.1);
+    this.addRipple(x, y, 1, 340, 1.7);                 // the shockwave, felt in the blind view
+    for (const c of this.cracks) if (c.on && (c.x - x) ** 2 + (c.z - y) ** 2 < 120 * 120) c.t = Math.max(c.t, WINDUP + 0.1);
+    this.ca = Math.max(this.ca, 0.6);
+  }
+
+  eaten(x, y, color = '#ffffff') {
+    this.burst(x, y, color, 50, 0.9);
+    this.burst(x, y, '#b07a48', 30, 0.7);
+    this.ring(x, y, 80, '#ff4a30', 0.7, 0.2);
+    this.addRipple(x, y, 1, 220, 1.3);
+  }
+
+  flare(x, y) {
+    let f = this.flares.find(o => !o.on);
+    if (!f) {
+      const core = new THREE.Mesh(this.geo.flareCore || (this.geo.flareCore = new THREE.IcosahedronGeometry(4.5, 2)),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color() }));
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex.glow, color: new THREE.Color(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+      const pool = new THREE.Mesh(this.geo.glowPlane, new THREE.MeshBasicMaterial({ map: this.tex.glow, color: new THREE.Color(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+      core.frustumCulled = halo.frustumCulled = pool.frustumCulled = false;
+      pool.layers.set(DETAIL);
+      this.scene.add(core, halo, pool);
+      f = { core, halo, pool, on: false };
+      this.flares.push(f);
+    }
+    f.on = true; f.x = x; f.z = y; f.t = 0; f.sparkT = 0; f.gy = this.groundY(x, y);
+    f.core.visible = f.halo.visible = f.pool.visible = true;
+    const d = Math.hypot(x - this.camTarget.x, y - this.camTarget.z);
+    if (d < 1400) this.flash = Math.max(this.flash, 0.6 * (1 - d / 1400));
+    this.ring(x, y, 120, '#ffd8a0', 0.6, 0.1);
+    for (let k = 0; k < 18; k++) {
+      const a = Math.random() * 6.28, v = 40 + Math.random() * 120;
+      this.spawnParticle(x, f.gy + 6, y, Math.cos(a) * v, 300 + Math.random() * 300, Math.sin(a) * v, 0.8, 3, this.emberCol);
+    }
+  }
+
+  thump(x, y) {
+    this.ring(x, y, 110, '#e8c890', 0.8, 0.1);
+    this.burst(x, y, '#b08a5a', 16, 0.45);
+  }
+
+  pickup(x, y, big) {
+    this.pickupFx(x, y, big);
+    this.recentPicks.push({ x, y, t: this.time });
+    if (this.recentPicks.length > 16) this.recentPicks.shift();
+  }
+
+  pickupFx(x, y, big) {
+    this.ring(x, y, big ? 60 : 38, big ? '#ffd0f4' : '#c8faff', 0.4, 0.14);
+    const fy = this.groundY(x, y) + 12;
+    for (let k = 0; k < (big ? 14 : 7); k++) {
+      const a = Math.random() * 6.28, v = 60 + Math.random() * 90;
+      this.spawnParticle(x, fy, y, Math.cos(a) * v, 140 + Math.random() * 120, Math.sin(a) * v, 0.5, big ? 8 : 6, big ? this.flareBig : this.flareCol);
+      this.particles[this.particles.length - 1].floor = fy - 14;
+    }
+  }
+
+  // own burrower got flared: white-out, then a slow fade back to the dark
+  blind(seconds = 3) { this.whiteDur = Math.max(0.4, seconds); this.whiteT = 0; }
+
+  // last light: 0 = normal dusk, 1 = the sun on the horizon
+  setDusk(d) { this.duskSet = true; this.duskTarget = Math.max(0, Math.min(1, d || 0)); }
+
+  addGlow(x, z, lift, r, g, b, strength, life) {
+    if (this.glows.length >= 6) this.glows.shift();
+    this.glows.push({ x, y: this.groundY(x, z) + lift, z, r, g, b, s: strength, t: 0, life });
+  }
+
+  addRipple(x, z, s, maxR, life) {
+    const R = this.rips;
+    if (R.length >= MAX_RIP) {   // drop the faintest / oldest
+      let wi = 0, wv = Infinity;
+      for (let i = 0; i < R.length; i++) { const v = R[i].s * (1 - R[i].t / R[i].life); if (v < wv) { wv = v; wi = i; } }
+      R.splice(wi, 1);
+    }
+    R.push({ x, z, s, maxR, life, t: 0 });
+  }
+
   // ------------------------------------------------------------ per frame
-  // ctx: { players: interpolated rows, shards: Map(id -> [x,y,v]), state: latest server state, myId, roster }
+  // ctx: { players: [{id,x,y,a,role,flags,crown}], shards: Map(id -> [x,y,v]), state, myId, myRole,
+  //        roster, ripples: [{x,y,s}], rippleTick, follow, cinematic }
   render(dt, ctx) {
     this.time += dt;
     this.frameNo++;
     this.wind.value = this.time;
     if (!this.map) { this.renderIdle(dt); return; }
-    const { players = [], shards, state, myId, roster } = ctx;
+    const { players = [], shards, state, myId, roster = new Map() } = ctx;
+    const myRole = ctx.cinematic ? 0 : (ctx.myRole | 0);
     const T = this.time;
     const k = 1 - Math.exp(-dt * 12);
     const dummy = this.dummy || (this.dummy = new THREE.Object3D());
-    const radiusFor = s => 16 + Math.sqrt(Math.max(0, s)) * 2.3;
-    const onGlassAt = (x, z) => { for (const pn of this.map.pans) if ((x - pn.x) ** 2 + (z - pn.y) ** 2 < pn.r * pn.r) return true; return false; };
 
-    // ---- skimmers (positions arrive already interpolated / predicted)
+    // ---- blind view cross-fade (being eaten flips it on with a death-grade pulse)
+    if (this.lastRole === 0 && myRole === 1) this.roleFlip = 1;
+    this.lastRole = myRole;
+    this.roleFlip = (this.roleFlip || 0) * Math.exp(-dt * 1.2);
+    this.blindV = (this.blindV || 0) + ((myRole === 1 ? 1 : 0) - (this.blindV || 0)) * (1 - Math.exp(-dt * 1.8));
+    if (Math.abs(this.blindV - (myRole === 1 ? 1 : 0)) < 0.002) this.blindV = myRole === 1 ? 1 : 0;
+    const B = this.blindV;
+    BLIND.value = B;
+    const blindHard = B > 0.5;
+    if (blindHard !== this.blindHidden) {
+      this.blindHidden = blindHard;
+      for (const m of this.blindHide) m.visible = !blindHard;
+    }
+
+    // ---- last light and cracking pans
+    const duskTarget = this.duskSet ? this.duskTarget : (state && state.ll ? 1 : 0);
+    this.duskV = (this.duskV || 0) + (duskTarget - (this.duskV || 0)) * (1 - Math.exp(-dt * 0.8));
+    const dusk = this.duskV;
+    const pans = this.map.pans;
+    let minS = 1;
+    for (let i = 0; i < pans.length && i < MAX_PANS; i++) {
+      const want = state && state.pr && state.pr[i] > 0 ? Math.min(1, Math.max(0.2, state.pr[i] / pans[i].r)) : 1;
+      PAN_S.value[i] += (want - PAN_S.value[i]) * (1 - Math.exp(-dt * 6));
+      minS = Math.min(minS, PAN_S.value[i]);
+      if (this.panSpheres) this.panSpheres[i].radius = pans[i].r * PAN_S.value[i];
+    }
+    const crackT = Math.max(dusk, minS < 0.995 ? 1 : 0, state && state.ll ? 1 : 0);
+    CRACK.value += (crackT - CRACK.value) * (1 - Math.exp(-dt * 1.5));
+
+    // ---- players: skimmers get hull models, burrowers are handled by updateBurrowers
     const seen = this.seenSet || (this.seenSet = new Set());
     seen.clear();
+    const burrowRows = this.burrowRows || (this.burrowRows = []);
+    burrowRows.length = 0;
+    const hideSkimmers = myRole === 1;
     let me = null;
     for (const p of players) {
-      const { id, x, y, a: ang, shards: sh, alive, flags } = p;
+      const { id, x, y, a: ang } = p;
+      const flags = p.flags | 0, role = p.role | 0;
       seen.add(id);
-      const info = roster.get(id) || { color: '#ffffff', name: '', hull: 0 };
       let s = this.players.get(id);
+      if (s && s.role !== role) { this.dropPlayer(id, s); s = null; }
+      if (role === 1) {
+        if (!s) { s = { role: 1, grp: new THREE.Object3D(), x, z: y, a: ang, R: WORM_R }; s.grp.scale.setScalar(WORM_R); this.players.set(id, s); }
+        s.x = x; s.z = y; s.a = ang; s.flags = flags; s.crown = p.crown;
+        s.grp.position.set(x, this.heightAt(x, y), y);
+        if (id === myId) {
+          me = { x, z: y, R: WORM_R, s, role: 1 };
+          // fallback if main.js doesn't call blind(): the blind flag's rising edge whites us out
+          if ((flags & 16) && !this.myBlindFlag && !this.whiteDur) this.blind(3);
+          this.myBlindFlag = !!(flags & 16);
+        }
+        burrowRows.push(p);
+        continue;
+      }
+      const info = roster.get(id) || { color: '#ffffff', name: '', hull: 0 };
       if (!s) { s = this.makeSkimmer(info.color, info.hull || 0); this.players.set(id, s); }
-      if (!s.init) { s.s = sh; s.a = ang; s.init = true; }
+      if (!s.init) { s.a = ang; s.init = true; s.trailT = 0; }
       let da = ang - s.a; while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
       s.turn += (da / Math.max(dt, 1e-3) - s.turn) * k;
       s.a = ang;
-      s.x = x; s.z = y; s.s += (sh - s.s) * k;
+      s.x = x; s.z = y; s.flags = flags; s.crown = p.crown;
       s.bank += (Math.max(-0.5, Math.min(0.5, -s.turn * 0.12)) - s.bank) * k;
-      const R = radiusFor(s.s);
-      const wasAlive = s.alive;
-      s.alive = !!alive;
-      s.grp.visible = s.under.visible = s.alive;
-      s.dash = flags & 1; s.relic = flags & 2; s.boost = flags & 4; s.prot = flags & 8; s.bankP = (flags >> 4) / 15;
-      if (id === myId) me = { x: s.x, z: s.z, R, alive: s.alive, s };
-      if (!s.alive) { s.ring.visible = false; continue; }
-      if (!wasAlive) s.trailT = 0;
-      const glass = onGlassAt(s.x, s.z);
+      const R = SKIM_R;
+      s.grp.visible = s.under.visible = !hideSkimmers;
+      s.dash = flags & 1; s.boost = flags & 2;
+      if (id === myId) me = { x: s.x, z: s.z, R, s, role: 0 };
+      if (hideSkimmers) continue;
+      const glass = this.onGlass(s.x, s.z);
       const gh = glass ? 0.6 : this.heightAt(s.x, s.z);
       const hx = this.heightAt(s.x + 12, s.z) - this.heightAt(s.x - 12, s.z);
       const hz = this.heightAt(s.x, s.z + 12) - this.heightAt(s.x, s.z - 12);
@@ -1266,24 +1524,11 @@ export class Renderer {
       for (const pl of s.plumes) {
         // stretch the merged plumes from the nozzle plane (x = -0.76), not from the hull centre
         const S = (s.dash ? 2.6 : 1.2) + Math.random() * 0.9, w = s.dash ? 1.4 : 1;
-        pl.visible = hot; pl.scale.set(S, w, 1); pl.position.set(0.76 * (S - 1), 0.24 * (1 - w), 0);
+        pl.visible = !!hot; pl.scale.set(S, w, 1); pl.position.set(0.76 * (S - 1), 0.24 * (1 - w), 0);
         pl.material = s.dash ? this.mat.exhaustDash : this.mat.exhaust;
       }
-      s.shield.visible = !!s.prot;
-      if (s.prot) this.mat.shield.opacity = 0.12 + 0.08 * Math.sin(T * 10);
       s.under.position.set(s.x, gh + 1.2, s.z);
       s.under.scale.setScalar(R * (hot ? 4.2 : 3.2));
-      // relic carried above the hull
-      s.relicMesh.visible = !!s.relic;
-      if (s.relic) s.relicMesh.rotation.y = T * 2;
-      // banking progress ring on the glass
-      s.ring.visible = s.bankP > 0;
-      if (s.ring.visible) {
-        s.ring.position.set(s.x, 1.5, s.z);
-        s.ring.scale.setScalar(R * 2.2);
-        s.ring.material.uniforms.uP.value = s.bankP;
-        s.ring.material.uniforms.uTime.value = T;
-      }
       // sand spray behind moving skimmers (cheap, pooled particles)
       s.trailT -= dt;
       if (!glass && s.trailT <= 0 && this.P.pebbles > 0.5) {
@@ -1294,37 +1539,26 @@ export class Renderer {
           0.5 + Math.random() * 0.4, 1.5 + Math.random() * 2.5 * (R / 20), this.sandCol);
       }
     }
-    for (const [id, s] of this.players) if (!seen.has(id)) {
-      this.scene.remove(s.grp, s.under, s.ring); s.hullMat.dispose(); s.nozzleMat.dispose(); s.under.material.dispose(); s.ring.material.dispose();
-      this.players.delete(id);
-    }
+    for (const [id, s] of this.players) if (!seen.has(id)) this.dropPlayer(id, s);
 
-    // ---- shards
+    // ---- fuel pickups (hidden in the blind view)
     let n = 0;
     // pickup flares: a visible shard that vanished next to a skimmer was just collected
+    // (skipped where main.js already reported the pickup)
     const vis = this.shardVis || (this.shardVis = new Map()), prevVis = this.shardPrev || (this.shardPrev = new Map());
-    if (shards && prevVis.size) {
+    while (this.recentPicks.length && T - this.recentPicks[0].t > 0.6) this.recentPicks.shift();
+    if (shards && prevVis.size && !blindHard) {
       let flares = 0;
       for (const [id, sh] of prevVis) {
         if (shards.has(id) || flares >= 10) continue;
+        if (this.recentPicks.some(r => (r.x - sh[0]) ** 2 + (r.y - sh[1]) ** 2 < 60 * 60)) continue;
         for (const s of this.players.values()) {
-          if ((s.x - sh[0]) ** 2 + (s.z - sh[1]) ** 2 < 140 * 140) {
-            const big = sh[2] >= 5;
-            this.ring(sh[0], sh[1], big ? 60 : 38, big ? '#ffd0f4' : '#c8faff', 0.4, 0.14);
-            const fy = (onGlassAt(sh[0], sh[1]) ? 0.6 : this.cachedHeight(sh[0], sh[1])) + 12;
-            for (let k = 0; k < (big ? 14 : 7); k++) {
-              const a = Math.random() * 6.28, v = 60 + Math.random() * 90;
-              this.spawnParticle(sh[0], fy, sh[1], Math.cos(a) * v, 140 + Math.random() * 120, Math.sin(a) * v, 0.5, big ? 8 : 6, big ? this.flareBig : this.flareCol);
-              this.particles[this.particles.length - 1].floor = fy - 14;
-            }
-            flares++;
-            break;
-          }
+          if (s.role === 0 && (s.x - sh[0]) ** 2 + (s.z - sh[1]) ** 2 < 140 * 140) { this.pickupFx(sh[0], sh[1], sh[2] >= 5); flares++; break; }
         }
       }
     }
     vis.clear();
-    if (shards) {
+    if (shards && !blindHard) {
       const C = this.shardCols;
       const cam = this.camTarget;
       for (const [shardId, sh] of shards) {
@@ -1334,7 +1568,7 @@ export class Renderer {
         vis.set(shardId, sh);
         const sz = v >= 5 ? 9 : v >= 2 ? 7 : 5;
         const ph = (x * 0.037 + z * 0.051) % 6.28;
-        const gy = onGlassAt(x, z) ? 0.6 : this.cachedHeight(x, z);
+        const gy = this.onGlass(x, z) ? 0.6 : this.cachedHeight(x, z);
         dummy.position.set(x, gy + sz * 1.6 + Math.sin(T * 2.2 + ph) * 2.5, z);
         dummy.rotation.set(0, T * 1.5 + ph, 0.25);
         dummy.scale.setScalar(sz);
@@ -1355,9 +1589,12 @@ export class Renderer {
     if (this.shards.instanceColor) this.shards.instanceColor.needsUpdate = true;
     if (this.shardPools.instanceColor) this.shardPools.instanceColor.needsUpdate = true;
 
-    // ---- burrowers, relic, meteors, rings
-    this.updateBurrowers(state, dt);
-    this.updateEventFx(state, dt);
+    // ---- burrowers, ripples, thumpers, flares, cracks, rings
+    this.updateBurrowers(burrowRows, myId, myRole, dt);
+    this.updateRipples(ctx, dt);
+    this.updateThumpers(myRole === 0 && state && state.th ? state.th : null, dt);
+    this.updateFlares(dt);
+    this.updateCracks(dt);
     this.updateRings(dt);
 
     // ---- particles (swap-remove, no allocations)
@@ -1378,16 +1615,6 @@ export class Renderer {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
 
-    // ---- storm wall
-    const stormStart = this.W * 0.72;
-    const storming = state && state.ph === 'playing' && state.st < stormStart - 1;
-    this.storm.visible = !!storming;
-    if (storming) {
-      this.storm.scale.set(state.st, 520, state.st);
-      this.storm.position.set(this.W / 2, -40, this.W / 2);
-      this.storm.material.uniforms.uTime.value = T;
-    }
-
     // ---- camera
     if (ctx.cinematic) {
       const a = T * 0.05;
@@ -1401,7 +1628,8 @@ export class Renderer {
       this.v3.set(ctx.follow.x, this.heightAt(ctx.follow.x, ctx.follow.y), ctx.follow.y);
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 4));
     }
-    let zoom = me ? Math.min(1.7, 1 + (me.R - 16) / 90) : 1.2;
+    // the hunger sees further (ripples come from far away)
+    let zoom = me ? (me.role === 1 ? 1.22 : 1.02) : 1.2;
     if (ctx.cinematic) zoom = 1.05;
     this.zoom = this.zoom === undefined ? zoom : this.zoom + (zoom - this.zoom) * (1 - Math.exp(-dt * 3));
     const cam = this.camera;
@@ -1413,6 +1641,18 @@ export class Renderer {
     cam.lookAt(this.camTarget);
     cam.updateMatrixWorld();
     this.sky.position.copy(cam.position);
+
+    // ---- sun: last light drops it towards the horizon and reddens it; the blind view kills it
+    SUN_DIR.lerpVectors(SUN_DAY, SUN_DUSK, dusk).normalize();
+    SUN_COLOR.lerpColors(SUN_COL_DAY, SUN_COL_DUSK, dusk);
+    this.sun.color.copy(SUN_COLOR);
+    this.sun.intensity = (4.2 - 1.1 * dusk) * (1 - 0.8 * B);
+    this.hemi.intensity = 0.55 * (1 - 0.35 * dusk) * (1 - 0.75 * B);
+    this.scene.environmentIntensity = 0.55 * (1 - 0.3 * dusk) * (1 - 0.85 * B);
+    this.sky.material.uniforms.uDusk.value = dusk;
+    this.glintUniform.value = this.P.glint * (1 - B) * (1 - 0.4 * dusk);
+    this.mat.mound.color.setRGB(0.75, 0.53, 0.31).lerp(this.tmpCol.setRGB(0.05, 0.035, 0.03), B);
+    this.mat.mound.emissive.setRGB(0.32 * B, 0.08 * B, 0.03 * B);
 
     // ---- lights follow the action
     const focus = this.v3b.copy(this.camTarget); focus.z -= 150;
@@ -1429,17 +1669,22 @@ export class Renderer {
     this.frustum.setFromProjectionMatrix(this.projScreen);
     const panVisible = this.panSpheres && this.panSpheres.some(sp => this.frustum.intersectsSphere(sp));
     if (this.reflector) {
-      this.reflector.visible = !!(panVisible && this.P.mirror);
-      this.glassCheap.visible = !!panVisible && !this.P.mirror;
+      // the blind view paints over the glass: skip the mirror pass there
+      const mirror = !!(this.P.mirror && !blindHard);
+      this.reflector.visible = !!(panVisible && mirror);
+      this.glassCheap.visible = !!panVisible && !mirror;
       this.glassTime.value = T;
       if (panVisible) {
         // up to 8 skimmers, nearest to the camera focus first, drive the wakes
-        const near = players.filter(p => p.alive).sort((a, b) =>
+        const near = this.wakeList || (this.wakeList = []);
+        near.length = 0;
+        if (!hideSkimmers) for (const p of players) if (!(p.role | 0)) near.push(p);
+        near.sort((a, b) =>
           ((a.x - this.camTarget.x) ** 2 + (a.y - this.camTarget.z) ** 2) - ((b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.z) ** 2));
         for (let i = 0; i < 8; i++) {
           const p = near[i], w = this.wakeData[i];
           if (!p) { w.w = 0; continue; }
-          w.set(p.x, p.y, p.a, (p.flags & 1) ? 1.6 : (p.flags & 4) ? 1.25 : 0.85);
+          w.set(p.x, p.y, p.a, (p.flags & 1) ? 1.6 : (p.flags & 2) ? 1.25 : 0.85);
         }
         const gu = this.reflector.material.uniforms, mrt = this.reflector.getRenderTarget();
         gu.uNear.value = cam.near; gu.uFar.value = cam.far;
@@ -1448,39 +1693,55 @@ export class Renderer {
       }
     }
 
-    // ---- labels
-    this.updateLabels(players, roster, myId);
+    // ---- labels: skimmers in the skimmer view, the pack in the blind view
+    this.updateLabels(players, roster, myId, myRole);
 
     // ---- grading reacts to the game
     const gu = this.gradePass.uniforms;
-    const meOutside = me && storming && Math.hypot(me.x - this.W / 2, me.z - this.W / 2) > state.st;
-    gu.uStorm.value += ((meOutside ? 0.85 : storming ? 0.3 : 0) - gu.uStorm.value) * k * 0.5;
-    gu.uDeath.value += ((me && !me.alive && state && state.ph === 'playing' ? 1 : 0) - gu.uDeath.value) * k * 0.6;
+    gu.uStorm.value = 0;
     this.flash *= Math.exp(-dt * 4);
     gu.uFlash.value = this.flash;
-    // moods: final minute, storm, victory (results screen) and death blend into the LUT
-    const mw = this.moodW, playing = state && state.ph === 'playing';
-    mw.final += ((playing && state.tm <= 60 ? 1 : 0) - mw.final) * k * 0.25;
-    mw.storm = Math.min(1, gu.uStorm.value / 0.85);
-    mw.victory += ((state && state.ph === 'intermission' ? 1 : 0) - mw.victory) * k * 0.3;
-    mw.death = gu.uDeath.value;
+    // flared: white-out held briefly, then a slow fade
+    if (this.whiteDur) {
+      this.whiteT += dt;
+      const hold = 0.25, f = this.whiteT < hold ? 1 : Math.max(0, 1 - (this.whiteT - hold) / (this.whiteDur - hold));
+      gu.uWhite.value = Math.pow(f, 1.6);
+      if (f <= 0) this.whiteDur = 0;
+    } else gu.uWhite.value = 0;
+    // moods: last light, victory (round end / results), the eaten moment, and the blind view
+    const mw = this.moodW, ph = state && state.ph;
+    mw.final = Math.min(1, dusk * 1.1);
+    mw.storm = 0;
+    mw.victory += ((ph === 'intermission' || ph === 'final' ? 1 : 0) - mw.victory) * k * 0.3;
+    mw.death = Math.min(1, this.roleFlip * 0.9);
+    mw.blind = B * 0.9;
     this.moodLUT.update(mw);
     // chromatic aberration kicks on dash, eruptions and impacts (off for reduced motion)
-    if (me && me.s.dash) this.ca = Math.max(this.ca, 0.55);
+    if (me && me.role === 0 && me.s.dash) this.ca = Math.max(this.ca, 0.55);
     this.ca *= Math.exp(-dt * 5);
     gu.uCA.value = this.reduceMotion ? 0 : this.ca;
     gu.uTime.value = T;
     const vu = this.volMat.uniforms;
-    vu.uStorm.value = gu.uStorm.value;
-    vu.uCenter.value.set(this.W / 2, this.W / 2);
-    vu.uStormOn.value += ((storming ? 1 : 0) - vu.uStormOn.value) * k * 0.5;
-    if (state) vu.uStormR.value = state.st;
-    // glowing things light the dust: the relic (gold) and erupting burrower throats (orange)
+    vu.uStorm.value = 0;
+    vu.uStormOn.value = 0;
+    vu.uDensity.value = 0.0005 * (1 + 0.35 * dusk) * (1 - 0.85 * B);
+    vu.uSunCol.value.setRGB(1.0, 0.62 - 0.26 * dusk, 0.36 - 0.2 * dusk).multiplyScalar((15 - 2 * dusk) * (1 - 0.9 * B));
+    // glowing things light the dust: flares (white-gold), erupting throats and eruptions (orange)
     let gi = 0;
-    if (this.relic.visible) { vu.uGlow.value[gi].set(this.relic.position.x, this.relic.position.y, this.relic.position.z, 0.9); vu.uGlowCol.value[gi++].setRGB(3, 2, 0.6); }
-    for (const fx of this.burrowerFx) {
+    for (const f of this.flares) {
+      if (gi >= 4 || !f.on || f.env < 0.02) continue;
+      vu.uGlow.value[gi].set(f.core.position.x, f.core.position.y, f.core.position.z, 2.2 * f.env); vu.uGlowCol.value[gi++].setRGB(4, 2.4, 1.3);
+    }
+    for (const fx of this.burrowers.values()) {
       if (gi >= 4) break;
-      if (fx.worm.visible && fx.lastState === 'erupt') { vu.uGlow.value[gi].set(fx.worm.position.x, this.heightAt(fx.worm.position.x, fx.worm.position.z) + 40, fx.worm.position.z, 1.2); vu.uGlowCol.value[gi++].setRGB(4, 1.4, 0.4); }
+      if (fx.worm && fx.rise > 0.5 && fx.surfT < 1.6) { const w = fx.worm.position; vu.uGlow.value[gi].set(w.x, this.heightAt(w.x, w.z) + 40, w.z, 1.2 * (1 - fx.surfT / 1.6)); vu.uGlowCol.value[gi++].setRGB(4, 1.4, 0.4); }
+    }
+    for (let i = this.glows.length - 1; i >= 0; i--) {
+      const g = this.glows[i];
+      g.t += dt;
+      if (g.t >= g.life) { this.glows.splice(i, 1); continue; }
+      if (gi >= 4) continue;
+      vu.uGlow.value[gi].set(g.x, g.y, g.z, g.s * (1 - g.t / g.life)); vu.uGlowCol.value[gi++].setRGB(g.r, g.g, g.b);
     }
     for (; gi < 4; gi++) vu.uGlow.value[gi].w = 0;
     this.renderFrame(dt);
@@ -1495,7 +1756,7 @@ export class Renderer {
     this.particles.push(p);
   }
 
-  // expanding shockwave rings (sand pulse, meteor impacts, banking)
+  // expanding shockwave rings (eruptions, thumpers, pickups)
   ring(x, z, radius, color, life = 0.6, width = 0.12) {
     let r = this.ringPool.find(o => !o.mesh.visible);
     if (!r) {
@@ -1515,7 +1776,7 @@ export class Renderer {
       this.ringPool.push(r);
     }
     r.mesh.visible = true; r.t = 0; r.life = life;
-    r.mesh.position.set(x, (this.map && this.map.pans.some(pn => Math.hypot(x - pn.x, z - pn.y) < pn.r) ? 0.6 : this.heightAt(x, z)) + 3, z);
+    r.mesh.position.set(x, this.groundY(x, z) + 3, z);
     r.mesh.scale.setScalar(radius * 2);
     r.mesh.material.uniforms.uCol.value.set(color);
     r.mesh.material.uniforms.uW.value = width;
@@ -1530,136 +1791,238 @@ export class Renderer {
     }
   }
 
-  updateEventFx(state, dt) {
-    const T = this.time;
-    // relic lying on the sand
-    const rel = state && state.rel;
-    this.relic.visible = !!(rel && !rel[2]);
-    if (this.relic.visible) {
-      const gy = this.heightAt(rel[0], rel[1]);
-      this.relic.position.set(rel[0], gy + 26 + Math.sin(T * 2) * 5, rel[1]);
-      this.relic.rotation.set(0.3, T * 1.2, 0);
-      this.relicBeam.position.set(rel[0], gy, rel[1]);
-      this.relicBeam.material.opacity = 0.35 + 0.15 * Math.sin(T * 4);
-      // a heartbeat: the gold ring surges every ~2 s and the bloom swells with it
-      const beat = Math.pow(Math.max(0, Math.sin(T * 3.1)), 12);
-      this.relic.children[1].material.color.setRGB(3, 2, 0.6).multiplyScalar(1 + beat * 2.5);
-    }
-    this.relicBeam.visible = this.relic.visible;
-    // meteor impact markers
-    const met = (state && state.met) || [];
-    for (let i = 0; i < this.meteorFx.length || i < met.length; i++) {
-      if (!this.meteorFx[i]) this.meteorFx.push(this.makeMeteorFx());
-      const fx = this.meteorFx[i], m = met[i];
-      fx.marker.visible = fx.rock.visible = !!m;
-      if (!m) continue;
-      const gy = this.heightAt(m[0], m[1]);
-      fx.marker.position.set(m[0], gy + 3, m[1]);
-      fx.marker.material.uniforms.uP.value = Math.max(0, 1 - m[2] / 1.6);
-      fx.marker.material.uniforms.uTime.value = T;
-      // the falling rock streaks in from the sun side during the last second
-      const tl = Math.max(0, m[2]);
-      fx.rock.visible = tl < 1.2;
-      if (fx.rock.visible) {
-        const h = tl / 1.2;
-        fx.rock.position.set(m[0] - SUN_DIR.x * 1800 * h, gy + 1800 * h + 10, m[1] - SUN_DIR.z * 1800 * h);
-        fx.rock.rotation.set(T * 4, T * 3, 0);
+  // ---- sonar ripples (blind view): one ring per entry per server tick, deduped per source
+  updateRipples(ctx, dt) {
+    const R = this.rips;
+    const fresh = ctx.rippleTick !== undefined ? ctx.rippleTick !== this.ripTick : ctx.ripples !== this.ripArr;
+    if (ctx.ripples && fresh) {
+      this.ripTick = ctx.rippleTick; this.ripArr = ctx.ripples;
+      for (const r of ctx.ripples) {
+        const s = Math.max(0, Math.min(1, r.s));
+        const near = 30 + (1 - s) * 70;
+        let dup = false;
+        for (const o of R) if (o.t < 0.34 && (o.x - r.x) ** 2 + (o.z - r.y) ** 2 < near * near) { dup = true; o.s = Math.max(o.s, 0.25 + s * 0.75); break; }
+        if (!dup) this.addRipple(r.x, r.y, 0.25 + s * 0.75, 70 + s * 200, 1.0 + s * 0.8);
       }
     }
+    const U = RIPPLES.value;
+    for (let i = R.length - 1; i >= 0; i--) { R[i].t += dt; if (R[i].t >= R[i].life) R.splice(i, 1); }
+    for (let i = 0; i < MAX_RIP; i++) {
+      const r = R[i];
+      if (!r) { U[i].w = 0; continue; }
+      const u = r.t / r.life;
+      const rad = r.maxR * (1 - Math.pow(1 - u, 2.2));
+      U[i].set(r.x, r.z, rad, r.s * Math.pow(1 - u, 1.4) * (1 + 1.8 * Math.exp(-r.t * 9)) * 1.4);
+    }
   }
 
-  makeMeteorFx() {
-    const marker = new THREE.Mesh(this.geo.ring, new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uP: { value: 0 }, uTime: { value: 0 } },
-      vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vP; uniform float uP, uTime;
-        void main(){ float d = length(vP); if (d > 1.0) discard;
-          float edge = smoothstep(0.9, 0.97, d) * smoothstep(1.0, 0.97, d);
-          float inner = smoothstep(0.03, 0.0, abs(d - (1.0 - uP)));
-          float cross = (smoothstep(0.03, 0.0, abs(vP.x)) + smoothstep(0.03, 0.0, abs(vP.y))) * step(d, 0.25);
-          float pulse = 0.6 + 0.4 * sin(uTime * (10.0 + uP * 20.0));
-          vec3 c = vec3(2.6, 1.2, 0.5) * (edge * pulse + inner + cross) + vec3(0.5, 0.15, 0.05) * 0.4;
-          gl_FragColor = vec4(c, clamp(edge + inner + cross + 0.12, 0.0, 1.0)); }`,
-    }));
-    marker.scale.setScalar(180);
-    marker.layers.set(DETAIL);
-    marker.frustumCulled = false;
-    const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(14, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 1.6, 0.5) }));
-    this.scene.add(marker, rock);
-    return { marker, rock };
+  // ---- thumpers (skimmer view): a post whose head pounds the sand every half second
+  updateThumpers(list, dt) {
+    const T = this.time;
+    const L = list || [];
+    while (this.thumpers.length < L.length) {
+      const grp = new THREE.Group();
+      const post = new THREE.Mesh(this.geo.thPost, this.mat.thMetal);
+      const feet = new THREE.Mesh(this.geo.thFeet, this.mat.thMetal);
+      const head = new THREE.Mesh(this.geo.thHead, this.mat.thMetal);
+      const lamp = new THREE.Mesh(this.geo.flareCore || (this.geo.flareCore = new THREE.IcosahedronGeometry(4.5, 2)), this.mat.thLamp);
+      lamp.scale.setScalar(0.5); lamp.position.y = 36;
+      post.castShadow = head.castShadow = true;
+      grp.add(post, feet, head, lamp);
+      this.scene.add(grp);
+      grp.scale.setScalar(1.7);
+      this.thumpers.push({ grp, head, lamp, ph: 0 });
+    }
+    this.thumpers.forEach((fx, i) => {
+      const t = L[i];
+      fx.grp.visible = !!t;
+      if (!t) return;
+      const [x, z, ttl] = t;
+      const gy = this.groundY(x, z);
+      fx.grp.position.set(x, gy - 1, z);
+      const off = ((x * 0.013 + z * 0.007) % 1 + 1) % 1;
+      const ph = (T * 2 + off) % 1;
+      // slow wind-up, sharp drop
+      const lift = ph < 0.8 ? sm(ph / 0.8) : 1 - ((ph - 0.8) / 0.2) ** 2;
+      fx.head.position.y = 6 + lift * 22;
+      fx.lamp.visible = ((T * 4) | 0) % 2 === 0 || ttl < 10;
+      if (ph < fx.ph) {   // impact
+        this.ring(x, z, 75, '#e2c49a', 0.5, 0.14);
+        for (let k = 0; k < 6; k++) {
+          const a = Math.random() * 6.28, v = 50 + Math.random() * 60;
+          this.spawnParticle(x + Math.cos(a) * 10, gy + 2, z + Math.sin(a) * 10, Math.cos(a) * v, 80 + Math.random() * 60, Math.sin(a) * v, 0.5, 2 + Math.random() * 2, this.sandCol);
+        }
+      }
+      fx.ph = ph;
+    });
   }
 
-  updateBurrowers(state, dt) {
+  // ---- flares: rise, hang, fade; the strongest one drives the point light
+  updateFlares(dt) {
+    let best = null;
+    for (const f of this.flares) {
+      if (!f.on) continue;
+      f.t += dt;
+      const LIFE = 4.6;
+      if (f.t >= LIFE) { f.on = false; f.core.visible = f.halo.visible = f.pool.visible = false; f.env = 0; continue; }
+      f.env = Math.min(1, f.t * 5) * (f.t < 3.2 ? 1 : Math.max(0, 1 - (f.t - 3.2) / (LIFE - 3.2)));
+      const flick = 0.85 + 0.15 * Math.sin(f.t * 41) * Math.sin(f.t * 17);
+      const y = f.gy + 24 + 230 * (1 - Math.exp(-f.t * 1.5));
+      f.core.position.set(f.x, y, f.z);
+      f.core.material.color.setRGB(26, 14, 7).multiplyScalar(f.env * flick);
+      f.halo.position.copy(f.core.position);
+      f.halo.scale.setScalar(130 * (0.4 + 0.6 * f.env) * flick);
+      f.halo.material.color.setRGB(2.4, 1.2, 0.55).multiplyScalar(f.env);
+      f.pool.position.set(f.x, f.gy + 2, f.z);
+      f.pool.scale.setScalar(650 * (0.5 + 0.5 * f.env));
+      f.pool.material.color.setRGB(0.9, 0.5, 0.26).multiplyScalar(f.env * 0.22);
+      f.sparkT -= dt;
+      if (f.sparkT <= 0 && f.env > 0.2) {
+        f.sparkT = 0.05;
+        this.spawnParticle(f.x + (Math.random() - 0.5) * 8, y - 4, f.z + (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 60, 40 + Math.random() * 60, (Math.random() - 0.5) * 60, 0.9, 1.6 + Math.random() * 1.5, this.emberCol);
+      }
+      if (!best || f.env > best.env) best = f;
+    }
+    const L = this.flareLight;
+    if (best) { L.position.copy(best.core.position); L.intensity = 900 * best.env; } else L.intensity = 0;
+  }
+
+  // ---- transient warn cracks (from warn())
+  updateCracks(dt) {
+    for (const c of this.cracks) {
+      if (!c.on) continue;
+      c.t += dt;
+      if (c.t > WINDUP + 0.3) { c.on = false; c.disc.visible = false; continue; }
+      const u = c.disc.material.uniforms;
+      u.uMode.value = 1; u.uProgress.value = Math.min(1, c.t / WINDUP); u.uTime.value = this.time;
+      u.uFade.value = c.t > WINDUP ? Math.max(0, 1 - (c.t - WINDUP) / 0.3) : 1;
+    }
+  }
+
+  // ---- burrower discs and worms are pooled; every burrower player borrows them as needed
+  takeDisc() { return this.discPool.pop() || this.makeDisc(); }
+  takeWorm() { return this.wormPool.pop() || this.makeWorm(); }
+
+  placeDisc(disc, x, z) {
+    const size = (ERUPT_R + 40) * 2;
+    const d = disc.userData;
+    disc.material.uniforms.uRad.value = ERUPT_R / (size / 2);
+    if (Math.abs(d.cx - x) < 0.5 && Math.abs(d.cz - z) < 0.5) return;
+    d.cx = x; d.cz = z;
+    const p = disc.geometry.attributes.position, base = d.base;
+    for (let v = 0; v < p.count; v++) {
+      const wx = x + base[v * 2] * size, wz = z + base[v * 2 + 1] * size;
+      p.setXYZ(v, wx, this.groundY(wx, wz) + 2.5, wz);
+    }
+    p.needsUpdate = true;
+    disc.geometry.computeBoundingSphere();
+  }
+
+  updateBurrowers(rows, myId, myRole, dt) {
     const T = this.time, dummy = this.dummy;
-    const list = state && state.b ? state.b : [];
-    while (this.burrowerFx.length < list.length) this.burrowerFx.push(this.makeBurrowerFx());
-    let mc = 0;
-    this.burrowerFx.forEach((fx, i) => {
-      const b = list[i];
-      fx.disc.visible = fx.worm.visible = !!b;
-      if (!b) { this.trails[i] = []; return; }
-      const [x, z, st, rad, , , timer] = b;
-      // trail of mounds (instanced)
-      const tr = this.trails[i] || (this.trails[i] = []);
-      const last = tr[tr.length - 1];
-      if (last && Math.hypot(last.x - x, last.z - z) > 600) tr.length = 0;
-      if ((!last || Math.hypot(last.x - x, last.z - z) > 16) && st === 'roam') tr.push({ x, z, t: T });
-      while (tr.length && T - tr[0].t > 2.2) tr.shift();
-      for (const pt of tr) {
-        if (mc >= 300) break;
-        const age = (T - pt.t) / 2.2, s = 30 * (1 - age * 0.7);
+    const blindView = myRole === 1;
+    const B = this.blindV;
+    for (const fx of this.burrowers.values()) fx.seen = false;
+    for (const b of rows) {
+      let fx = this.burrowers.get(b.id);
+      if (!fx) { fx = { trail: [], worm: null, disc: null, rise: 0, windT: -1, surfT: 0, wasSurf: false }; this.burrowers.set(b.id, fx); }
+      fx.seen = true; fx.lost = 0;
+      fx.x = b.x; fx.z = b.y; fx.a = b.a; fx.mine = b.id === myId; fx.crown = b.crown;
+      const flags = b.flags | 0;
+      const windup = !!(flags & 8), surfaced = !!(flags & 4);
+      fx.windT = windup ? (fx.windT < 0 ? 0 : fx.windT + dt) : -1;
+      const out = surfaced && !windup;
+      fx.surfT = out ? (fx.wasSurf ? fx.surfT + dt : 0) : 0;
+      fx.wasSurf = out;
+      fx.target = windup ? 0.14 * Math.min(1, fx.windT / WINDUP) : out ? 1 : 0;
+      // trail of the moving body (the blind view shows it as a bulge and glowing wake)
+      const tr = fx.trail, last = tr[tr.length - 1];
+      if (last && Math.hypot(last.x - b.x, last.z - b.y) > 600) tr.length = 0;
+      if (!out && !windup && (!last || Math.hypot(last.x - b.x, last.z - b.y) > 14)) tr.push({ x: b.x, z: b.y, t: T });
+      // windup crack (unless a warn() crack already marks this spot)
+      const crackNear = this.cracks.some(c => c.on && (c.x - b.x) ** 2 + (c.z - b.y) ** 2 < 70 * 70);
+      if (windup && !crackNear) {
+        if (!fx.disc) fx.disc = this.takeDisc();
+        this.placeDisc(fx.disc, b.x, b.y);
+        const u = fx.disc.material.uniforms;
+        u.uMode.value = 1; u.uProgress.value = Math.min(1, fx.windT / WINDUP); u.uTime.value = T; u.uFade.value = 1;
+        fx.disc.visible = true;
+      } else if (fx.disc) { fx.disc.visible = false; this.discPool.push(fx.disc); fx.disc = null; }
+    }
+    let mc = 0, gc = 0;
+    const G = this.burrowGlow, col = this.tmpCol;
+    for (const [id, fx] of this.burrowers) {
+      if (!fx.seen) {
+        // gone from view (dived): sink the worm, then forget it
+        fx.target = 0; fx.lost = (fx.lost || 0) + dt;
+        if (fx.disc) { fx.disc.visible = false; this.discPool.push(fx.disc); fx.disc = null; }
+      }
+      fx.rise += (fx.target - fx.rise) * (1 - Math.exp(-dt * (fx.target > fx.rise ? 7 : 3)));
+      while (fx.trail.length && T - fx.trail[0].t > 2.6) fx.trail.shift();
+      if (fx.rise > 0.01) {
+        if (!fx.worm) fx.worm = this.takeWorm();
+        const w = fx.worm, H = WORM_R * 1.9, gh = this.heightAt(fx.x, fx.z);
+        w.visible = true;
+        w.position.set(fx.x, gh - H * 1.05 + H * fx.rise, fx.z);
+        w.scale.set(WORM_R * 0.62, H, WORM_R * 0.62);
+        w.rotation.set(Math.sin(T * 2 + id) * 0.06, T * 0.4, Math.cos(T * 1.7) * 0.06);
+      } else if (fx.worm) { fx.worm.visible = false; this.wormPool.push(fx.worm); fx.worm = null; }
+      if (!fx.seen && fx.rise <= 0.01 && fx.lost > 1.5) { this.burrowers.delete(id); continue; }
+      if (!blindView || !fx.seen) continue;
+      // ---- blind view: glowing under-sand body plus a mound-and-ember wake
+      const mine = fx.mine;
+      for (const pt of fx.trail) {
+        if (mc >= 300 || gc >= 590) break;
+        const age = (T - pt.t) / 2.6, s = (mine ? 24 : 19) * (1 - age * 0.75);
         dummy.position.set(pt.x, this.heightAt(pt.x, pt.z) - s * 0.55, pt.z);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(s, s * 0.6, s); dummy.updateMatrix();
         this.mounds.setMatrixAt(mc++, dummy.matrix);
+        dummy.position.y = this.heightAt(pt.x, pt.z) + 1.5;
+        dummy.scale.setScalar(s * 3.2); dummy.updateMatrix();
+        G.setMatrixAt(gc, dummy.matrix);
+        const e = (1 - age) * (1 - age) * B;
+        if (mine) col.setRGB(1.1 * e, 0.36 * e, 0.12 * e); else col.setRGB(0.75 * e, 0.16 * e, 0.07 * e);
+        G.setColorAt(gc++, col);
       }
-      // ground fx: ripples while roaming, glowing cracks while about to erupt
-      const u = fx.disc.material.uniforms;
-      const size = (rad + 40) * 2;
-      u.uMode.value = st === 'warn' ? 1 : st === 'roam' ? 0 : 2;
-      u.uProgress.value = st === 'warn' ? 1 - timer / 1.9 : 0;
-      u.uRad.value = rad / (size / 2);
-      u.uTime.value = T;
-      fx.disc.visible = st === 'warn' || st === 'roam';
-      if (fx.disc.visible && (Math.abs(fx.cx - x) > 0.5 || Math.abs(fx.cz - z) > 0.5 || fx.size !== size)) {
-        fx.cx = x; fx.cz = z; fx.size = size;
-        const p = fx.disc.geometry.attributes.position, base = fx.base;
-        for (let v = 0; v < p.count; v++) {
-          const wx = x + base[v * 2] * size, wz = z + base[v * 2 + 1] * size;
-          const onGlass = this.map.pans.some(pn => Math.hypot(wx - pn.x, wz - pn.y) < pn.r);
-          p.setXYZ(v, wx, (onGlass ? 0.6 : this.heightAt(wx, wz)) + 2.5, wz);
-        }
-        p.needsUpdate = true;
-        fx.disc.geometry.computeBoundingSphere();
+      if (gc >= 596) continue;
+      const gy = this.heightAt(fx.x, fx.z) + 2;
+      const beat = 0.85 + 0.15 * Math.pow(Math.max(0, Math.sin(T * (mine ? 5.5 : 4) + id)), 6) * 2;
+      dummy.position.set(fx.x, gy, fx.z);
+      dummy.rotation.set(0, -fx.a, 0);
+      dummy.scale.set((mine ? 150 : 115) * beat, 1, (mine ? 95 : 72) * beat); dummy.updateMatrix();
+      G.setMatrixAt(gc, dummy.matrix);
+      if (fx.crown) col.setRGB(1.6, 1.0, 0.25); else if (mine) col.setRGB(2.0, 0.7, 0.3); else col.setRGB(1.3, 0.3, 0.12);
+      G.setColorAt(gc++, col.multiplyScalar(B));
+      dummy.scale.set(mine ? 60 : 42, 1, mine ? 40 : 28); dummy.updateMatrix();
+      G.setMatrixAt(gc, dummy.matrix);
+      col.setRGB(mine ? 3.2 : 2.0, mine ? 1.7 : 0.6, mine ? 0.9 : 0.3).multiplyScalar(B * beat);
+      G.setColorAt(gc++, col);
+      // own reach: the eruption radius as a faint ring of embers
+      if (mine && gc < 598) {
+        dummy.rotation.set(0, T * 0.3, 0);
+        dummy.scale.setScalar(ERUPT_R * 2.4); dummy.updateMatrix();
+        G.setMatrixAt(gc, dummy.matrix);
+        G.setColorAt(gc++, col.setRGB(0.12, 0.05, 0.03).multiplyScalar(B));
       }
-      // the burrower itself rises out of the ground
-      let rise = 0;
-      if (st === 'erupt') rise = Math.min(1, (1 - timer / 0.9) * 3.5);
-      else if (st === 'rest') rise = Math.max(0, timer / 1.2 * 1.3 - 0.3);
-      fx.worm.visible = rise > 0.01;
-      if (fx.worm.visible) {
-        const H = rad * 1.9, gh = this.heightAt(x, z);
-        fx.worm.position.set(x, gh - H * 1.05 + H * rise, z);
-        fx.worm.scale.set(rad * 0.62, H, rad * 0.62);
-        fx.worm.rotation.set(Math.sin(T * 2 + i) * 0.06, T * 0.4, Math.cos(T * 1.7) * 0.06);
-      }
-      if (st === 'erupt' && fx.lastState !== 'erupt') { this.burst(x, z, '#c8945a', 70, 1.3); }
-      fx.lastState = st;
-    });
+    }
     this.mounds.count = mc;
     this.mounds.instanceMatrix.needsUpdate = true;
+    G.count = gc;
+    G.instanceMatrix.needsUpdate = true;
+    if (G.instanceColor) G.instanceColor.needsUpdate = true;
   }
 
-  makeBurrowerFx() {
+  makeDisc() {
     const seg = 48;
     const geo = new THREE.PlaneGeometry(1, 1, seg, seg).rotateX(-Math.PI / 2);
     const base = new Float32Array(geo.attributes.position.count * 2);
     for (let i = 0; i < geo.attributes.position.count; i++) { base[i * 2] = geo.attributes.position.getX(i); base[i * 2 + 1] = geo.attributes.position.getZ(i); }
     const disc = new THREE.Mesh(geo, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { uMode: { value: 0 }, uProgress: { value: 0 }, uRad: { value: 0.8 }, uTime: { value: 0 } },
+      uniforms: { uMode: { value: 1 }, uProgress: { value: 0 }, uRad: { value: 0.8 }, uTime: { value: 0 }, uFade: { value: 1 } },
       vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vP; uniform float uMode, uProgress, uRad, uTime;
+      fragmentShader: `varying vec2 vP; uniform float uMode, uProgress, uRad, uTime, uFade;
         float h(float n){ return fract(sin(n) * 43758.5453); }
         void main(){
           float d = length(vP); float a = atan(vP.y, vP.x);
@@ -1668,7 +2031,7 @@ export class Renderer {
             float r = fract(d * 3.0 - uTime * 1.6);
             float ring = smoothstep(0.0, 0.15, r) * smoothstep(0.45, 0.15, r) * smoothstep(0.75, 0.2, d);
             col = vec4(vec3(0.18, 0.09, 0.04), ring * 0.55);
-          } else {                                             // warning
+          } else {                                             // warning: the sand cracks open
             float rr = d / uRad;
             if (rr > 1.04) discard;
             float edge = smoothstep(0.94, 1.0, rr) * smoothstep(1.04, 1.0, rr);
@@ -1687,25 +2050,42 @@ export class Renderer {
             col.rgb = vec3(0.6, 0.08, 0.03) * (0.25 + 0.35 * uProgress + 0.15 * pulse) + hot * edge * (0.6 + 0.4 * dash) + hot * crack * 0.8 + vec3(2.5, 1.6, 1.1) * inner;
             col.a = clamp(0.28 + 0.3 * uProgress + edge + crack + inner, 0.0, 1.0);
           }
+          col.a *= uFade; col.rgb *= uFade;
           gl_FragColor = col;
         }`,
     }));
     disc.frustumCulled = false;
+    disc.visible = false;
+    disc.userData = { base, cx: NaN, cz: NaN };
     this.scene.add(disc);
+    return disc;
+  }
 
-    // the burrower: ribbed body, tooth ring, molten throat
+  // the burrower: ribbed body, tooth ring, molten throat
+  makeWorm() {
     const worm = new THREE.Group();
-    const body = new THREE.CylinderGeometry(1, 1.12, 1, 36, 30, true);
-    const p = body.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      const y = p.getY(i), k = 1 + Math.sin(y * 48) * 0.05 + fbm3(p.getX(i) * 2, y * 6, p.getZ(i) * 2, 3) * 0.12;
-      p.setX(i, p.getX(i) * k); p.setZ(i, p.getZ(i) * k);
+    if (!this.geo.wormBody) {
+      const body = new THREE.CylinderGeometry(1, 1.12, 1, 36, 30, true);
+      const p = body.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const y = p.getY(i), k = 1 + Math.sin(y * 48) * 0.05 + fbm3(p.getX(i) * 2, y * 6, p.getZ(i) * 2, 3) * 0.12;
+        p.setX(i, p.getX(i) * k); p.setZ(i, p.getZ(i) * k);
+      }
+      body.computeVertexNormals();
+      this.geo.wormBody = body;
+      this.geo.wormRim = new THREE.TorusGeometry(1.02, 0.1, 12, 48).rotateX(Math.PI / 2).translate(0, 0.5, 0);
+      const tg = new THREE.CircleGeometry(0.86, 40, 0, Math.PI * 2);
+      const tp = tg.attributes.position, c = new Float32Array(tp.count * 3);
+      for (let i = 0; i < tp.count; i++) {
+        const d = Math.min(1, Math.hypot(tp.getX(i), tp.getY(i)) / 0.86), kk = Math.pow(1 - d, 2.5);
+        c.set([2.6 * kk + 0.02, 0.6 * kk, 0.12 * kk], i * 3);
+      }
+      tg.setAttribute('color', new THREE.BufferAttribute(c, 3));
+      this.geo.wormThroat = tg.rotateX(-Math.PI / 2).translate(0, 0.3, 0);
     }
-    body.computeVertexNormals();
-    worm.add(new THREE.Mesh(body, this.mat.fleshInner));
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(1.02, 0.1, 12, 48).rotateX(Math.PI / 2).translate(0, 0.5, 0), this.mat.flesh);
-    worm.add(rim);
-    const teeth = new THREE.InstancedMesh(new THREE.ConeGeometry(0.07, 0.4, 6), this.mat.bone, 30);
+    worm.add(new THREE.Mesh(this.geo.wormBody, this.mat.fleshInner));
+    worm.add(new THREE.Mesh(this.geo.wormRim, this.mat.flesh));
+    const teeth = new THREE.InstancedMesh(this.geo.tooth || (this.geo.tooth = new THREE.ConeGeometry(0.07, 0.4, 6)), this.mat.bone, 30);
     const d = new THREE.Object3D();
     for (let i = 0; i < 30; i++) {
       const a = i / 30 * Math.PI * 2;
@@ -1715,41 +2095,34 @@ export class Renderer {
       d.updateMatrix(); teeth.setMatrixAt(i, d.matrix);
     }
     worm.add(teeth);
-    // molten throat: glowing core fading to black at the rim (only the core blooms)
-    const tg = new THREE.CircleGeometry(0.86, 40, 0, Math.PI * 2);
-    { const p = tg.attributes.position, c = new Float32Array(p.count * 3);
-      for (let i = 0; i < p.count; i++) {
-        const d = Math.min(1, Math.hypot(p.getX(i), p.getY(i)) / 0.86), k = Math.pow(1 - d, 2.5);
-        c.set([2.6 * k + 0.02, 0.6 * k, 0.12 * k], i * 3);
-      }
-      tg.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
-    const throat = new THREE.Mesh(tg.rotateX(-Math.PI / 2).translate(0, 0.3, 0), this.mat.maw);
-    worm.add(throat);
+    worm.add(new THREE.Mesh(this.geo.wormThroat, this.mat.maw));
     worm.traverse(o => { if (o.isMesh) { o.castShadow = true; o.layers.enable(1); } });
     worm.visible = false;
     this.scene.add(worm);
-    return { disc, worm, base, cx: NaN, cz: NaN, size: 0, lastState: null };
+    return worm;
   }
 
-  updateLabels(players, roster, myId) {
+  updateLabels(players, roster, myId, myRole = 0) {
     const seen = this.labelSeen || (this.labelSeen = new Set());
     seen.clear();
     const v = this.v3;
     for (const p of players) {
-      const id = p.id, s = this.players.get(id);
-      if (!s || !p.alive) continue;
+      const id = p.id, s = this.players.get(id), role = p.role | 0;
+      // skimmer view: skimmers only; blind view: the pack (no skimmers are ever labelled there)
+      if (!s || role !== myRole) continue;
       seen.add(id);
       let el = this.labels.get(id);
       if (!el) { el = document.createElement('div'); el.className = 'label'; this.labelsEl.appendChild(el); this.labels.set(id, el); }
       const info = roster.get(id) || { name: '?' };
-      const txt = `${p.flags & 2 ? '◆ ' : ''}${info.name} · ${p.shards}`;
+      const txt = `${p.crown ? '♛ ' : ''}${info.name || ''}`;
       if (el.textContent !== txt) el.textContent = txt;
       el.classList.toggle('mine', id === myId);
-      el.classList.toggle('relic', !!(p.flags & 2));
-      const R = s.grp.scale.x;
-      v.set(s.x, s.grp.position.y + R * 1.3, s.z).project(this.camera);
+      el.classList.toggle('relic', !!p.crown);
+      const lift = role === 0 ? s.grp.position.y + SKIM_R * 1.3 : this.heightAt(s.x, s.z) + 46;
+      v.set(s.x, lift, s.z).project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > 1.2 || Math.abs(v.y) > 1.2) { if (el.style.display !== 'none') el.style.display = 'none'; continue; }
       if (el.style.display) el.style.display = '';
+      el.style.opacity = role === 1 ? '0.75' : '';
       el.style.transform = `translate(-50%, -100%) translate(${((v.x * 0.5 + 0.5) * innerWidth) | 0}px, ${((-v.y * 0.5 + 0.5) * innerHeight) | 0}px)`;
     }
     for (const [id, el] of this.labels) if (!seen.has(id)) { el.remove(); this.labels.delete(id); }

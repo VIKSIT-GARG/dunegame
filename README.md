@@ -1,11 +1,15 @@
-# Sandskimmers
+# The Hunger
 
-A quick multiplayer 3D browser game in the style of .io games, made for 4–8 friends on Discord.
-Rounds last 3–6 minutes. Two ways in:
+A multiplayer 3D browser game for 4–8 friends on Discord. Something under the sand is listening.
 
-- **Play now** drops you into a public match with whoever else is online. Bots fill the empty spots, up to 8 skimmers.
-- **Party** makes a private lobby with an invite link for Discord. The host picks bots on or off, how many,
-  how good they are, the round length and the max players, then starts the match. After each round the party goes back to the lobby.
+One player starts as **the Hunger**, a blind burrower under the dunes. It can't see anyone; it only
+hears them. Everyone it eats becomes a burrower too, so the hunt starts as one against seven and ends
+with the whole pack closing in on the last skimmer. Survive until the timer runs out to win the round.
+A match is best of 3 or 5 rounds of about 4 minutes.
+
+- **Play now** drops you into a public match. Bots fill the empty spots and play both sides.
+- **Party** makes a private lobby with an invite link. The host picks bots, round length, number of
+  rounds, how many hunters start, and whether decoys are allowed.
 
 ## The look: Glass Dunes at Dusk
 
@@ -17,10 +21,10 @@ Everything is generated in code: there are no image or model files.
 
 | Technique | Where you see it |
 |---|---|
-| Procedural instancing | Thousands of pebbles, scrub, wind-swaying dune-crest grass, crystal clusters, rock and spire variants, fossil ribs and glowing shards, all drawn as GPU instances from a seeded layout. Every instance gets its own tint, foliage sways in a vertex shader, and heavy types are split into culled chunks. |
+| Procedural instancing | Thousands of pebbles, scrub, wind-swaying dune-crest grass, crystal clusters, rock and spire variants, fossil ribs and glowing fuel crystals, all drawn as GPU instances from a seeded layout. Every instance gets its own tint, foliage sways in a vertex shader, and heavy types are split into culled chunks. |
 | PBR textures | Sand, sandstone and painted hull plating, with albedo, normal, roughness and metalness maps generated at startup (1024² on Ultra). Sand grains glint in the low sun, ripples bend around the dunes, hull paint chips along the seams, and rocks have baked cavity AO. Rocks use world-space triplanar mapping, so there are no seams. |
 | Planar reflections | All glass pans share one mirror plane. Using the mirror's depth, the glass blurs each reflection more the further the reflected object is from it. Skimmers cut V-shaped wakes that bend the reflection and catch the sun. |
-| Emissive bloom | A custom dual-filter bloom with a soft-knee threshold and procedural lens dirt. It catches shards (which flare when collected), engine nozzles, white-hot dash plumes, the pulsing relic, the burrower's cracks and throat, and the storm wall. |
+| Emissive bloom | A custom dual-filter bloom with a soft-knee threshold and procedural lens dirt. It catches fuel crystals (which flare when collected), engine nozzles, white-hot dash plumes, flares, thumpers, and the burrowers' cracks and throats. The Hunger's blind view is its own look: dark sand, glowing contour lines and sonar ripples. |
 | Volumetric light | A ray-marched pass through wind-blown dust, using a depth map from the sun so spires and ribs cut real light shafts. Accumulating samples over time cuts the noise about 4×, a depth-aware upsample stops halos at edges, and glowing objects light the dust. |
 | Color grading | ACES tone mapping, then one lookup into a 32³ LUT blended from five moods: calm dusk, final minute, storm, victory and death. Chromatic aberration kicks in on dashes and impacts and is off for reduced motion. Vignette and grain finish it. |
 
@@ -30,25 +34,26 @@ Low drops the mirror and volumetric passes and uses a 3-level bloom. It should r
 
 ## How to play
 
-- **Mouse**: steer. **Click or Space** (or two fingers on mobile) to boost. Boosting costs shards.
-- **Shift or right-click**: dash, a short burst of speed (5 s cooldown). Good for escapes and last-second eats.
-- **E**: sand pulse. It knocks nearby rivals away and makes each one spill 15% of their carried shards (9 s cooldown).
-- **Collect shards** to grow. Gold shards are worth 2, pink ones 5.
-- **Bank on the glass.** Shards you carry make you big, but you lose them when you die. Stay on a glass pan
-  for 2 seconds (a ring fills under you) to bank everything you carry. Banked shards are safe.
-  **Your score is banked + carried.** Boosting, dashing or getting pulsed cancels banking, so pans are ambush spots.
-- **Perks**: every 40 shards collected, pick 1 of 3 cards with 1, 2 or 3. Options include Magnet, Thrusters,
-  Quick Bank, Seismic Sense, Reinforced Hull, Cooldown Coils, Wide Pulse and Lucky Shards. Perks reset each round.
-- **Events** happen about once a minute:
-  - **Relic**: carry it to a glass pan for +60. It slows you down, everyone can see it, and it drops when you die.
-  - **Meteor shower**: impact markers, then craters full of shards.
-  - **Burrower frenzy**: two extra burrowers for 20 seconds.
-- **Ram smaller skimmers** to eat them. You must be noticeably bigger. Similar sizes bounce off.
-- **Watch the sand.** Ripples mean a burrower is moving underground. A red cracked circle means it's about to surface.
-- **The sandstorm** closes in during the last minute and drains shards from anyone caught outside.
-- You respawn 3 seconds after dying. The highest score at the end wins. Press **F3** to show FPS and ping.
+**As a skimmer**
+- **Mouse** steers. **Hold click or Space** to boost. Boosting is fast but loud and burns fuel.
+- **Everything you do makes noise.** The burrowers hear it as ripples. Cruising is quiet, boosting is
+  loud, dashing and grabbing big fuel are very loud. Glass halves your noise.
+- **Fuel** drains all the time. Grab the crystals to refuel; run dry and you crawl.
+- **Glass pans are safe**: burrowers can't break through glass. But there's no fuel on them, and in
+  the last minute they crack and shrink.
+- **Shift or right-click**: dash (costs fuel). **F**: flare, blinds nearby burrowers for 3 s (one per round).
+  **Q**: drop a thumper decoy that pounds the sand and sounds exactly like a skimmer.
+- When the sand starts to glow and crack under you, **move**.
 
-Each room gets its own map layout. Party hosts can reroll the map.
+**As the Hunger**
+- You see only dune contours and ripples. Swim toward the noise.
+- **Click or Space** to erupt: a short windup (skimmers see the crack), then everything above you
+  that isn't on glass is eaten and joins your pack. Miss, and you're stuck above ground for a moment.
+- In the last minute you swim faster.
+
+**Scoring**: points for every 10 s you survive, 3 per eat, 8 for surviving the round, 3 to every
+burrower if the pack eats everyone. The top eater of a round wears the crown next round, and the first
+skimmer eaten starts the next round as the Hunger.
 
 ## Why it feels smooth
 
@@ -56,7 +61,7 @@ Each room gets its own map layout. Party hosts can reroll the map.
   so it reacts on the next frame. When the server's answer arrives, the client replays the inputs the server
   hasn't seen yet and blends away any small difference.
 - **Snapshot interpolation**: other skimmers are drawn 100 ms in the past, between two real server snapshots, so they glide instead of stepping.
-- **Small, fast updates**: 30 updates per second. Shards are sent as add and remove changes instead of the full list every time.
+- **Small, fast updates**: 30 updates per second. Fuel pickups are sent as add and remove changes instead of the full list every time.
 - **Pick the nearest server region.** Prediction hides most of the lag, but eating and pickups are still decided by the server.
 
 ## Run it locally
@@ -89,7 +94,7 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 
 ## Project layout
 
-- `src/game.js`: the game simulation (eating, banking, abilities, perks, events, burrowers, storm, bots, rounds)
+- `src/game.js`: the game rules (rounds, roles, eruptions, noise and ripples, flares, thumpers, scoring, bots for both sides) and the separate skimmer and burrower views
 - `src/shared/sim.js`: skimmer movement, shared by the server and the browser for prediction
 - `src/shared/world.js`: seeded map layout (glass pans, rocks, spires, rib arches), shared with the browser
 - `src/lobby.js`: Play Now matchmaking and party lobbies
