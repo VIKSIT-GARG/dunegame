@@ -4,18 +4,17 @@ Sandskimmers becomes **The Hunger**: a desert hide-and-hunt. One player starts a
 burrower under the sand. Everyone it eats becomes a burrower too. The last skimmer alive
 when time runs out wins the round. Matches are best of N rounds.
 
-Movement for both roles lives in `src/shared/sim.js` (`stepPlayer`, constants `K`, `ROLE`).
+Movement for both roles lives in `src/shared/sim.js` (`stepPlayer`, `launchDash`, constants `K`, `HULLS`, `ROLE`).
 It is shared by server and client prediction. Do not add randomness there.
 Skimmers turn at 12 rad/s (a right angle takes four 30 Hz steps). Head-on rock
 collisions divert some blocked movement sideways without changing the requested
 heading. Burrowers turn at 4.2 rad/s and ignore rocks.
 
-Everything not listed here (world generation, Play Now / Party matchmaking, lobby flow,
-bots filling seats, the renderer's look) stays as it is.
-
-## Removed from the old game
-Size-based eating, shards-as-score, banking, perks, pulse, relic/meteor/frenzy events,
-the shrinking storm. Shards stay only as **fuel pickups**.
+Play Now prioritises public rooms in the drop phase. Before last light, a new pilot
+can replace an active bot skimmer whose danger level is zero, with no dash in progress
+and at least 12 fuel. They keep its position, heading, fuel, charge, cooldowns and
+consumables. They get their chosen hull and start with a fresh score and input queue.
+If no seat qualifies, a new public room opens. Private parties keep their own rules.
 
 ## Rules (server, `src/game.js`)
 
@@ -29,13 +28,16 @@ Constants (put them in `C` in game.js):
 | MATCH_END | 12 | s results screen after the last round |
 | FUEL_SMALL / FUEL_BIG | 9 / 24 | fuel per pickup (big = ~1 in 8) |
 | FUEL_PICKUPS | 260 | target pickups on the map (never spawn on glass) |
-| DASH_COST / DASH_CD | 18 / 2.5 | fuel, seconds |
+| DASH_COST / DASH_CD | 12 / 2.5 | fuel, seconds (Dart recharges in 2 s) |
+| K.BRAKE_MULT | 0.25 | speed while braking, with double turn rate |
+| K.SHIELD_CHARGE | 5 | charges for a one-hit shield |
+| PICKUP_REACH | 32 | units, increased to 48 for Manta |
 | FLARES | 1 | per skimmer per round |
 | FLARE_RADIUS / FLARE_BLIND | 260 / 3 | units, seconds burrowers within radius are blinded |
 | THUMPERS | 2 | per skimmer per round (only when settings.sabotage) |
 | THUMPER_TIME | 6 | s a thumper keeps pounding |
 | ERUPT_WINDUP | 0.44 | s, burrower stunned in place; skimmers see the crack |
-| ERUPT_RADIUS | 92 | units; kills skimmers inside who are NOT on glass |
+| ERUPT_RADIUS | 92 | units, catches unprotected skimmers off glass |
 | ERUPT_MISS_STUN | 1.6 | s stuck above ground after a miss (0.5 after a hit) |
 | ERUPT_CD | 2.2 | s between eruptions |
 | PAN_CRACK_START | last light | pans shrink to 55% radius over last light (send current radii) |
@@ -44,18 +46,23 @@ Round flow: phases `lobby` (party only) -> `drop` -> `hunt` -> `intermission` ->
 or after the final round `final` -> (party: `lobby`; public: new match `drop`).
 
 - **drop**: everyone respawns as a skimmer on/near glass pans, fuel = K.FUEL_START, flares and
-  thumpers refilled. At the end of drop the round's hunters become burrowers:
+  thumpers refilled. Pickups work immediately. At the end of drop the round's hunters become burrowers:
   `settings.startHunters` (1 or 2) players. The first player eaten last round goes first;
   then random. A burrower starts at a random sand spot at least 600 units from every skimmer.
 - **hunt**: lasts `settings.roundSeconds` (default 240). Last light is the final 60 s:
   `dusk = 1` on burrowers (sim speed boost), pans crack/shrink.
-- A skimmer touched by an eruption becomes a burrower **at that spot** (role switch, keeps id).
+- Each small pickup adds one charge and each large pickup adds two. Bots bank up to four.
+  At five, a shield blocks one hit off glass, then grants 1 s of protection, clears the dash
+  cooldown and raises fuel to at least 16. The shield stays spent until the next drop.
+  Glass always takes precedence. An unprotected victim becomes a burrower at that spot.
+- Boost or an active dash overrides braking. A dash starts on the requested heading.
+  The client predicts an eligible launch and replays its fuel cost once per pending press.
 - Round ends when no skimmers remain (burrowers win) or time runs out (surviving skimmers win;
   if exactly one remains they are "last light survivor").
-- **Noise** (server, each tick, per skimmer): cruise 0.25, boost 0.7, dash 1.0 (for 0.4 s),
+- **Noise** (server, each tick, per skimmer): brake 0.1, cruise 0.25, boost 0.7 (Needle 0.45), dash 1.0 (for 0.4 s),
   fuel pickup 0.6 (big 0.9) for 0.3 s, flare 1.0, out of fuel 0.1. On glass noise x0.5.
-  Thumpers emit noise 1.0 for their lifetime. Burrowers only learn about skimmers through noise.
-- **Burrower blind**: a flared burrower's ripples are emptied for FLARE_BLIND seconds.
+  Thumpers emit noise 1.0 for their lifetime. Burrowers also feel nearby skimmers off glass within 240 units.
+- **Burrower blind**: a flare removes ripples and tremors for FLARE_BLIND seconds. It also cancels any windup in range and starts the normal eruption cooldown.
 - **Scoring** (match points): survive 1 pt per 10 s alive as a skimmer during hunt; each eat 3;
   every surviving skimmer at time-out 8; burrowers win -> every burrower 3; flare that blinds a
   burrower currently in windup 2. Crown: most eats in a round gets `crown = 1` next round
@@ -68,8 +75,8 @@ or after the final round `final` -> (party: `lobby`; public: new match `drop`).
   - Burrower bots steer toward the strongest/nearest ripple from the burrower view, erupt when
     a ripple is within ~60 units; wander otherwise. Never cheat with true skimmer positions.
 
-## Inputs (client -> server), message `{t:'input', s, a, b, d, f, h, e}`
-`s` sequence, `a` target angle, `b` boost held, `d` dash pressed, `f` flare pressed,
+## Inputs (client -> server), message `{t:'input', s, a, b, brake, d, f, h, e}`
+`s` sequence, `a` target angle, `b` boost held, `brake` brake held, `d` dash pressed, `f` flare pressed,
 `h` thumper pressed, `e` erupt pressed (burrower). Pressed flags are edge-triggered and must
 survive the server's input-queue trimming. Only send movement during active play
 (drop or hunt). The server clears any leftover queue at spawn. A timer and the
@@ -99,16 +106,22 @@ Ripple rules: one per noisy skimmer or thumper per tick, position jittered by
 `(1 - strength) * 60` units (loud = exact). Thumpers look exactly like skimmers in ripples.
 
 Private `me`: `{ ack, role, x, y, a, vx, vy, dashT, stun, fuel, dcd, flares, thumpers, ecd,
-crown, dusk, alive, score }` (cooldowns in seconds; `alive` false only while spectating
-between rounds / in lobby).
+crown, dusk, alive, score, blind, windup, noise }` with durations in seconds.
+Active skimmers also receive `shield` (0–5, or −1 once spent), remaining `guard` seconds
+during protection, and `danger` in hunts. Danger is 2 inside 160 units, 1 inside 320,
+otherwise 0. Glass mutes it. Exposed hunters recovering from a strike are ignored.
+No submerged hunter identity, bearing or position is included. Hunters instead receive
+`tr` entries with a nearby skimmer's id, approximate position and strength.
 
 Events `ev` (array on the state message, same for both views unless noted):
 - `{k:'warn', id, x, y}` eruption windup started (show crack)
 - `{k:'erupt', id, x, y, hit}`
+- `{k:'block', id, by}` shield blocked an eruption by the named hunter
+- `{k:'interrupt', id, by, x, y}` the pilot's flare canceled the hunter's windup
 - `{k:'eaten', id, by, x, y}` id became a burrower
 - `{k:'flare', id, x, y}`
 - `{k:'thump', id, x, y}` (skimmer view only)
-- `{k:'pick', id, x, y, big}` (only to the picker is fine)
+- `{k:'pick', id, x, y, big}` (skimmer view only)
 - `{k:'phase', ph, rd}` and `{k:'lastlight'}`
 - `{k:'roundEnd', winner:'skimmers'|'burrowers', survivors:[ids], crown:id|null}`
 - `{k:'matchEnd', standings:[[id, score], ...]}`
@@ -137,6 +150,18 @@ rounds (3|5), startHunters (1|2), sabotage (bool), maxPlayers, reroll`.
   Hold left mouse, Space or two fingers to boost. Shift or right-click dashes, F flares,
   and Q deploys a thumper. Burrowers erupt with left click, Space, E or a second finger.
 
+Hold X to brake or drag a finger to steer relative to the drag origin. Press G for
+the closest glass rim or tap the minimap to select a pan. Guidance adjusts only the
+input angle, uses the current pan radii and ends on arrival or manual steering.
+
+## Glass Run
+`public/js/glass-run.js` runs locally with shared physics and base dash rules.
+A two-second countdown precedes a 120-second course. Passing each gate in sequence
+within 68 units adds 35 fuel and resets dash cooldown. Timing uses 30 Hz simulation
+ticks. The fastest completed run stays in `ss_glass_run_v1` in local storage as
+`{ticks, path}` with a rounded [x, y, angle] sample every three ticks. No ghost,
+race inputs or times are sent to the multiplayer server.
+
 ## Renderer API (contract between `main.js` and `renderer.js`)
 Unchanged: `buildWorld(world, map)`, `setQuality`, `resize`, `adaptResolution`, `quality`,
 `resScale`, `players` (Map id -> skimmer visuals, used for labels/minimap), `screenToGround`,
@@ -155,5 +180,5 @@ Unchanged: `buildWorld(world, map)`, `setQuality`, `resize`, `adaptResolution`, 
   per state tick, not per frame; `ctx.rippleTick` = state tick number).
 
 New one-shot methods main.js calls on events:
-`warn(x, y)`, `erupt(x, y, hit)`, `eaten(x, y, color)`, `flare(x, y)`, `thump(x, y)`,
+`warn(x, y)`, `interrupt(x, y)`, `erupt(x, y, hit)`, `eaten(x, y, color)`, `flare(x, y)`, `thump(x, y)`,
 `pickup(x, y, big)`, `blind(seconds)` (own burrower got flared), `setDusk(0..1)`.

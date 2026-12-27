@@ -7,7 +7,8 @@ hears them. Everyone it eats becomes a burrower too, so the hunt starts as one a
 with the whole pack closing in on the last skimmer. Survive until the timer runs out to win the round.
 A match is best of 3 or 5 rounds of about 4 minutes.
 
-- **Play now** drops you into a public match. Bots fill the empty spots and play both sides.
+- **Play now** drops you into a public match. Bots fill empty spots. During a hunt, you can take over a bot skimmer with fuel and no nearby danger before the last minute. Otherwise matchmaking finds a fresh start.
+- **Glass Run** is a solo practice course. Learn the turns and race your personal best without hunters or a game server connection after the page loads.
 - **Party** makes a private lobby with an invite link. The host picks bots, round length, number of
   rounds, how many hunters start, and whether decoys are allowed.
 
@@ -40,31 +41,33 @@ decides when those actions land.
 
 ## How to play
 
-**As a skimmer**
-- Use **WASD**, **arrow keys**, the **mouse** or **touch** to steer. Up always means up the screen.
-  Hold two directions to turn diagonally. A held direction takes priority over the pointer.
-  Release to keep your course, then move the pointer to steer again.
-- The **cyan chevron** shows your requested direction. The minimap arrow shows your actual heading.
-  The glowing orange line marks the edge of the arena.
-- Hold **left click**, **Space** or **two fingers on the sand** to boost. Boosting is fast but loud and burns fuel.
-- **Everything you do makes noise.** The burrowers hear it as ripples. Cruising is quiet, boosting is
-  loud, dashing and grabbing big fuel are very loud. Glass halves your noise.
-- **Fuel** drains all the time. Grab crystals to refuel. Below 20 fuel, a gold diamond points toward the nearest crystal. Run dry and you crawl.
-- **Glass pans are safe**: burrowers can't break through glass. But there's no fuel on them, and in
-  the last minute they crack and shrink.
-- **Shift or right-click**: dash (costs fuel). **F**: flare, blinds nearby burrowers for 3 s (one per round).
-  **Q**: drop a thumper decoy that pounds the sand and sounds exactly like a skimmer.
-- When the sand starts to glow and crack under you, **move**.
+### Pick a skimmer
 
-**As the Hunger**
-- You see only dune contours and ripples. Swim toward the noise.
-- **Click or Space** to erupt: a short windup (skimmers see the crack), then everything above you
-  that isn't on glass is eaten and joins your pack. Miss, and you're stuck above ground for a moment.
-- In the last minute you swim faster.
+| Hull | Multiplayer advantage |
+|---|---|
+| Dart | Dash every 2 seconds instead of 2.5. |
+| Manta | Pick up crystals from 50% farther away. A good first choice while learning to steer. |
+| Needle | Make about 36% less noise when boosting. Dashes and crystals are still loud. |
 
-**Scoring**: points for every 10 s you survive, 3 per eat, 8 for surviving the round, 3 to every
-burrower if the pack eats everyone. The top eater of a round wears the crown next round, and the first
-skimmer eaten starts the next round as the Hunger.
+### Survive the hunt
+
+- **Steer** with WASD, arrows, the mouse, a tap or a thumb drag. Up always means up the screen.
+  Held directions override the pointer. The cyan chevron shows your requested course and the minimap arrow shows your current heading.
+- **Hold X or Brake** for quiet, tight turns. Hold Space, left click or two fingers on the sand to boost. Boost overrides the brake and burns fuel quickly.
+- **Press G or To glass** to glide to the nearest glass pan. Tap the minimap to choose a different pan. The assist steers around rocks and releases once inside the pan. Keep steering to stay on glass. You can steer manually or press G again to cancel.
+- **Watch for tremors.** A pulse warns of nearby hunters and shows the direction and distance to glass. Glass blocks attacks and halves noise, but the pans shrink in the last minute.
+- **Grab crystals** as soon as you spawn. Each refuels you and adds one shield charge, or two for a large gold crystal. Five charges block one eruption per round. When the shield breaks, you get one second of protection, a dash reset and enough fuel to escape. Bots can bank four charges for someone taking over. Below 20 fuel, follow the gold diamond to the nearest crystal.
+- **Aim and dash** with Shift or right click for 12 fuel, even when reversing. A crack warns you of a strike. Press **F** during a nearby windup to interrupt it and earn 2 points. Your one flare per round blinds nearby hunters for 3 seconds. **Q** drops a noisy decoy when sabotage is enabled.
+
+### Glass Run
+
+Follow the gold rings in order. Each of the nine gates restores 35 fuel and resets Dash. All hulls use the same rules here. You have two minutes. Press **R** or tap **Retry** for a fresh attempt. Your fastest time and a ghost of that run stay in this browser's local storage.
+
+### As the Hunger
+
+Follow noise ripples and close-range tremors. Click or press Space to erupt just ahead of a moving target. A skimmer caught off glass without a shield joins your pack. A miss leaves you exposed. In the last minute you swim faster.
+
+Hold **Tab** for scores. You earn 1 point per 10 seconds you survive, 3 per eat, 8 for surviving the round, and 3 as a burrower if the pack eats everyone. The top eater wears the crown next round, and the first skimmer eaten starts the next round as the Hunger.
 
 ## Why it feels smooth
 
@@ -116,7 +119,8 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 - `public/js/net.js`: client-side prediction and the snapshot interpolation buffer
 - `public/js/renderer.js`: the 3D renderer (three.js, WebGL 2), post-processing chain and graphics presets
 - `public/js/lite.js` draws the same game from above using Canvas 2D.
-- `public/js/steering.js` maps keyboard, mouse and touch directions to a shared heading.
+- `public/js/steering.js` maps controls to a heading and guides a skimmer around rocks toward glass.
+- `public/js/glass-run.js` runs the solo course and draws gates, the racing line and a local ghost.
 - `public/js/textures.js`: procedural PBR texture generator
 - `public/js/audio.js`: synthesized sound effects (WebAudio, no files)
 - `public/js/main.js`: menu, party lobby, networking, HUD and input
