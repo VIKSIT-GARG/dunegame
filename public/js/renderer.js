@@ -97,6 +97,16 @@ function triplanar(material, scale) {
 }
 
 function onLayer1(obj) { obj.traverse(o => { if (o.isMesh) o.layers.enable(1); }); return obj; }
+// layer 3: small detail (pebbles, scrub, particles, glow pools) the mirror pass skips
+const DETAIL = 3;
+function detail(obj) { obj.traverse(o => { if (o.isMesh) o.layers.set(DETAIL); }); return obj; }
+
+export const PRESETS = {
+  low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: false, lightEvery: 0, terrainShadow: false, pebbles: 0.35 },
+  medium: { pr: 1.0,  shadow: 1024, mirror: 0,    vol: 18, volScale: 0.25, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 0.7 },
+  high:   { pr: 1.0,  shadow: 1536, mirror: 0.35, vol: 26, volScale: 0.35, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 1 },
+  ultra:  { pr: 1.5,  shadow: 2048, mirror: 0.5,  vol: 40, volScale: 0.5,  bloom: true,  lightEvery: 1, terrainShadow: true,  pebbles: 1 },
+};
 
 // ================================================================ Renderer
 export class Renderer {
@@ -112,11 +122,18 @@ export class Renderer {
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(42, 1, 5, 12000);
+    this.camera.layers.enable(DETAIL);
     this.camTarget = new THREE.Vector3(1300, 0, 1300);
     this.time = 0;
     this.shakeAmt = 0;
     this.flash = 0;
     this.quality = 'high';
+    this.P = PRESETS.high;
+    this.resScale = 1;          // dynamic resolution multiplier (0.6 .. 1)
+    this.frameNo = 0;
+    this.v3 = new THREE.Vector3(); this.v3b = new THREE.Vector3();
+    this.frustum = new THREE.Frustum(); this.projScreen = new THREE.Matrix4(); this.sphere = new THREE.Sphere();
+    this.ray = new THREE.Raycaster(); this.ndc = new THREE.Vector2(); this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     this.labels = new Map();
     this.players = new Map();
     this.heightCache = new Map();
@@ -246,11 +263,15 @@ export class Renderer {
 
     this.composer = new EffectComposer(r);
     this.compositePass = new ShaderPass({
-      uniforms: { tScene: { value: null }, tVol: { value: null }, uVolOn: { value: 1 } },
+      uniforms: { tScene: { value: null }, tVol: { value: null }, uVolOn: { value: 1 }, uFogOn: { value: 0 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vUv; uniform sampler2D tScene, tVol; uniform float uVolOn;
-        void main(){ vec4 s = texture2D(tScene, vUv); vec4 v = texture2D(tVol, vUv);
-          vec3 c = uVolOn > 0.5 ? s.rgb * v.a + v.rgb : s.rgb; gl_FragColor = vec4(c, 1.0); }`,
+      fragmentShader: `varying vec2 vUv; uniform sampler2D tScene, tVol; uniform float uVolOn, uFogOn;
+        void main(){ vec4 s = texture2D(tScene, vUv);
+          vec3 c = s.rgb;
+          if (uVolOn > 0.5) { vec4 v = texture2D(tVol, vUv); c = s.rgb * v.a + v.rgb; }
+          else if (uFogOn > 0.5) { float f = smoothstep(0.2, 1.0, 1.0 - vUv.y) * 0.0 + (1.0 - vUv.y) * 0.12 + 0.05;
+            c = mix(c, vec3(0.9, 0.55, 0.32), f * 0.55); }
+          gl_FragColor = vec4(c, 1.0); }`,
     }, 'none');
     // ShaderPass clones its uniforms (render-target textures can't be cloned), so assign after
     this.compositePass.uniforms.tScene.value = this.sceneRT.texture;
@@ -294,30 +315,53 @@ export class Renderer {
   }
 
   setQuality(q) {
+    if (!PRESETS[q]) q = 'high';
+    const prevShadow = this.P.shadow > 0;
     this.quality = q;
-    this.resize();
-    const high = q === 'high';
-    this.volMat.uniforms.uSteps.value = high ? 40 : 22;
-    this.bloomPass.strength = high ? 0.85 : 0.7;
-    if (this.reflector) {
-      const s = high ? 0.5 : 0.25;
-      this.reflector.getRenderTarget().setSize(Math.max(64, innerWidth * s), Math.max(64, innerHeight * s));
+    const P = this.P = PRESETS[q];
+    this.volMat.uniforms.uSteps.value = P.vol;
+    this.compositePass.uniforms.uVolOn.value = P.vol > 0 ? 1 : 0;
+    this.compositePass.uniforms.uFogOn.value = P.vol > 0 ? 0 : 1;
+    this.bloomPass.enabled = P.bloom;
+    const shadowOn = P.shadow > 0;
+    this.sun.castShadow = shadowOn;
+    if (shadowOn) {
+      if (this.sun.shadow.mapSize.x !== P.shadow) {
+        this.sun.shadow.mapSize.set(P.shadow, P.shadow);
+        if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+      }
     }
+    if (prevShadow !== shadowOn) this.scene.traverse(o => { if (o.material && o.material.needsUpdate !== undefined) o.material.needsUpdate = true; });
+    if (this.terrain) this.terrain.castShadow = P.terrainShadow;
+    if (this.pebbleMesh) this.pebbleMesh.count = Math.floor(this.pebbleMesh.userData.total * P.pebbles);
+    if (this.scrubMesh) this.scrubMesh.count = Math.floor(this.scrubMesh.userData.total * P.pebbles);
+    this.resize();
+  }
+
+  // called by the game loop with the smoothed frame time; trades resolution for frame rate
+  adaptResolution(avgMs) {
+    const target = 1000 / 58;
+    let s = this.resScale;
+    if (avgMs > target * 1.15) s = Math.max(0.6, s - 0.05);
+    else if (avgMs < target * 0.8) s = Math.min(1, s + 0.025);
+    if (Math.abs(s - this.resScale) > 0.001) { this.resScale = s; this.resize(); }
   }
 
   resize() {
     const w = innerWidth, h = innerHeight;
-    const pr = Math.min(devicePixelRatio || 1, this.quality === 'high' ? 1.5 : 0.85);
+    const pr = Math.max(0.4, Math.min(devicePixelRatio || 1, this.P.pr) * this.resScale);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const W = Math.floor(w * pr), H = Math.floor(h * pr);
     this.sceneRT.setSize(W, H);
-    const vs = this.quality === 'high' ? 0.5 : 0.35;
+    const vs = this.P.volScale || 0.25;
     this.volRT.setSize(Math.max(1, Math.floor(W * vs)), Math.max(1, Math.floor(H * vs)));
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
+    this.bloomPass.setSize(Math.floor(W / 2), Math.floor(H / 2));
+    if (this.reflector && this.P.mirror) this.reflector.getRenderTarget().setSize(Math.max(64, Math.floor(W * this.P.mirror)), Math.max(64, Math.floor(H * this.P.mirror)));
   }
 
   // ------------------------------------------------------------ shared assets
@@ -351,8 +395,27 @@ export class Renderer {
     hull.rotateX(Math.PI / 2);
     hull.translate(0, 0.3, 0);
     const fin = new THREE.BoxGeometry(0.38, 0.28, 0.05).toNonIndexed(); fin.translate(-0.48, 0.48, 0);
+    const manta = new THREE.Shape();
+    manta.moveTo(1.1, 0);
+    manta.quadraticCurveTo(0.6, -0.5, -0.2, -1.05);
+    manta.lineTo(-0.8, -0.55); manta.lineTo(-0.55, 0); manta.lineTo(-0.8, 0.55); manta.lineTo(-0.2, 1.05);
+    manta.quadraticCurveTo(0.6, 0.5, 1.1, 0);
+    const mantaG = new THREE.ExtrudeGeometry(manta, { depth: 0.18, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.07, bevelSegments: 3, curveSegments: 14 });
+    mantaG.rotateX(Math.PI / 2); mantaG.translate(0, 0.3, 0);
+    const finL = new THREE.BoxGeometry(0.3, 0.32, 0.04).toNonIndexed(); finL.translate(-0.55, 0.5, -0.45);
+    const finR = finL.clone(); finR.translate(0, 0, 0.9);
+    const needle = new THREE.Shape();
+    needle.moveTo(1.55, 0);
+    needle.quadraticCurveTo(0.3, -0.55, -0.9, -0.5); needle.lineTo(-0.7, 0); needle.lineTo(-0.9, 0.5);
+    needle.quadraticCurveTo(0.3, 0.55, 1.55, 0);
+    const needleG = new THREE.ExtrudeGeometry(needle, { depth: 0.26, bevelEnabled: true, bevelThickness: 0.1, bevelSize: 0.06, bevelSegments: 3, curveSegments: 14 });
+    needleG.rotateX(Math.PI / 2); needleG.translate(0, 0.3, 0);
+    const spine = new THREE.BoxGeometry(1.1, 0.12, 0.06).toNonIndexed(); spine.translate(0.1, 0.52, 0);
+    const strip = g => { g.deleteAttribute('uv'); return g; };
     this.geo = {
-      hull: mergeGeometries([hull, fin].map(g => { g.deleteAttribute('uv'); return g; })),
+      hull: mergeGeometries([hull, fin].map(strip)),
+      hull1: mergeGeometries([mantaG, finL, finR].map(strip)),
+      hull2: mergeGeometries([needleG, spine, fin.clone()].map(strip)),
       canopy: new THREE.SphereGeometry(1, 24, 14).scale(0.42, 0.2, 0.26).translate(0.28, 0.36, 0),
       engine: new THREE.CylinderGeometry(0.15, 0.19, 0.62, 16).rotateZ(Math.PI / 2),
       nozzle: new THREE.CircleGeometry(0.14, 16).rotateY(-Math.PI / 2),
@@ -360,11 +423,20 @@ export class Renderer {
       shield: new THREE.SphereGeometry(1.45, 24, 16),
       glowPlane: new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
     };
-    // box-projected uvs for the hull so the plating texture lands nicely
-    const pos = this.geo.hull.attributes.position, uv = new Float32Array(pos.count * 2);
-    for (let i = 0; i < pos.count; i++) { uv[i * 2] = pos.getX(i) * 0.45; uv[i * 2 + 1] = pos.getZ(i) * 0.45 + pos.getY(i) * 0.3; }
-    this.geo.hull.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    this.geo.hull.computeVertexNormals();
+    // box-projected uvs for the hulls so the plating texture lands nicely
+    for (const key of ['hull', 'hull1', 'hull2']) {
+      const g = this.geo[key], pos = g.attributes.position, uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) { uv[i * 2] = pos.getX(i) * 0.45; uv[i * 2 + 1] = pos.getZ(i) * 0.45 + pos.getY(i) * 0.3; }
+      g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      g.computeVertexNormals();
+    }
+    // small parts are merged per type so a skimmer costs a handful of draw calls
+    const stripG = (z, ry) => new THREE.BoxGeometry(0.9, 0.03, 0.03).rotateY(ry).translate(0.05, 0.47, z);
+    this.geo.strips = [0.32, 0.55, 0.32].map((z, t) => mergeGeometries([stripG(-z, -(t === 1 ? 0.5 : 0.25)), stripG(z, t === 1 ? 0.5 : 0.25)]));
+    const pair = (g, x) => mergeGeometries([g.clone().translate(x, 0.24, -0.5), g.clone().translate(x, 0.24, 0.5)]);
+    this.geo.engines = pair(this.geo.engine, -0.45);
+    this.geo.nozzles = pair(this.geo.nozzle, -0.77);
+    this.geo.plumes = pair(this.geo.plume, -0.76);
 
     // shards: instanced emissive crystals plus ground light pools
     const shardMat = new THREE.MeshStandardMaterial({ color: 0x303030, roughness: 0.12, metalness: 0.2 });
@@ -380,7 +452,30 @@ export class Renderer {
       new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 2000);
     this.shardPools.setColorAt(0, new THREE.Color());
     this.shardPools.frustumCulled = false;
+    this.shardPools.layers.set(DETAIL);
     this.scene.add(this.shardPools);
+
+    this.shardCols = [new THREE.Color(0.3, 1.7, 2.4), new THREE.Color(2.6, 1.6, 0.4), new THREE.Color(2.6, 0.5, 1.9)];
+    this.shardCols.push(...this.shardCols.map(c => c.clone().multiplyScalar(0.22)));
+    this.sandCol = new THREE.Color(0.85, 0.62, 0.4);
+    this.burstCol = new THREE.Color(); this.tmpCol = new THREE.Color();
+    this.particlePool = [];
+    this.ringPool = [];
+    this.geo.ring = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+
+    // relic: a slowly turning glass-and-gold artifact with a light beam
+    this.relic = new THREE.Group();
+    this.relic.add(new THREE.Mesh(new THREE.OctahedronGeometry(16, 0), new THREE.MeshStandardMaterial({
+      color: 0x221a10, metalness: 1, roughness: 0.2, emissive: new THREE.Color(2.4, 1.5, 0.35), emissiveIntensity: 1 })));
+    this.relic.add(new THREE.Mesh(new THREE.TorusGeometry(24, 1.6, 8, 40), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2, 0.6) })));
+    this.relic.visible = false;
+    this.scene.add(this.relic);
+    this.relicBeam = new THREE.Mesh(new THREE.CylinderGeometry(10, 26, 700, 20, 1, true).translate(0, 350, 0),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.1, 0.35), transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    this.relicBeam.visible = false;
+    this.relicBeam.layers.set(DETAIL);
+    this.scene.add(this.relicBeam);
+    this.meteorFx = [];
 
     // sand burst particles
     this.particleMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
@@ -388,6 +483,7 @@ export class Renderer {
     this.particleMesh.setColorAt(0, new THREE.Color());
     this.particleMesh.frustumCulled = false;
     this.particleMesh.count = 0;
+    this.particleMesh.layers.set(DETAIL);
     this.scene.add(this.particleMesh);
 
     // burrower trail mounds
@@ -459,7 +555,7 @@ export class Renderer {
     const R = rng(map.seed || 1);
 
     // terrain heightfield with PBR sand
-    const size = world + MARGIN * 2, seg = 320;
+    const size = world + MARGIN * 2, seg = 256;
     const geo = new THREE.PlaneGeometry(size, size, seg, seg).rotateX(-Math.PI / 2);
     const pos = geo.attributes.position, col = new Float32Array(pos.count * 3), uv = geo.attributes.uv;
     for (let i = 0; i < pos.count; i++) {
@@ -482,8 +578,8 @@ export class Renderer {
       map: t.map, normalMap: t.normalMap, roughnessMap: t.roughnessMap, vertexColors: true,
       normalScale: new THREE.Vector2(0.9, 0.9), roughness: 1, envMapIntensity: 0.4,
     }));
-    terrain.receiveShadow = true; terrain.castShadow = true;
-    onLayer1(terrain);
+    terrain.receiveShadow = true; terrain.castShadow = this.P.terrainShadow;
+    this.terrain = terrain;
     g.add(terrain);
 
     // glass pans: ONE planar reflector made of every pan's disc (they share a plane)
@@ -495,9 +591,33 @@ export class Renderer {
       c.translate(p.x, -p.y, 0);
       return c;
     });
+    if (this.glassCheap) { this.scene.remove(this.glassCheap); this.glassCheap.geometry.dispose(); this.glassCheap = null; }
+    this.panSpheres = map.pans.map(p => new THREE.Sphere(new THREE.Vector3(p.x, 0, p.y), p.r));
     if (discs.length) {
-      const s = this.quality === 'high' ? 0.5 : 0.25;
-      this.reflector = new Reflector(mergeGeometries(discs), {
+      const panGeo = mergeGeometries(discs);
+      // cheap glass for Low/Medium: sky-tinted fresnel, no mirror pass
+      this.glassCheap = new THREE.Mesh(panGeo.clone(), new THREE.ShaderMaterial({
+        uniforms: { tNormal: { value: this.tex.glass }, uTime: { value: 0 } },
+        vertexShader: `attribute float aEdge; varying vec3 vWorld; varying float vEdge;
+          void main(){ vEdge = aEdge; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+        fragmentShader: `uniform sampler2D tNormal; uniform float uTime; varying vec3 vWorld; varying float vEdge;
+          void main(){
+            vec3 n = texture2D(tNormal, vWorld.xz / 260.0 + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
+            vec3 V = normalize(cameraPosition - vWorld);
+            float fres = 0.32 + 0.68 * pow(1.0 - max(V.y, 0.0), 4.0);
+            vec3 sky = mix(vec3(1.05, 0.52, 0.30) * 1.1, vec3(0.09, 0.13, 0.30), 0.55 + n.x * 0.25);
+            vec3 c = vec3(0.006, 0.016, 0.022) + sky * fres * vec3(0.42, 0.6, 0.68) * 0.6;
+            float rim = smoothstep(0.93, 1.0, vEdge);
+            c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);
+            c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, vEdge) * (1.0 - rim) * 0.25;
+            gl_FragColor = vec4(c, 1.0);
+          }`,
+      }));
+      this.glassCheap.rotation.x = -Math.PI / 2;
+      this.glassCheap.position.y = 0.6;
+      this.scene.add(this.glassCheap);
+      const s = this.P.mirror || 0.35;
+      this.reflector = new Reflector(panGeo, {
         textureWidth: innerWidth * s, textureHeight: innerHeight * s, clipBias: 0.003, multisample: 0,
         shader: {
           name: 'GlassPan',
@@ -532,6 +652,8 @@ export class Renderer {
       this.reflector.rotation.x = -Math.PI / 2;
       this.reflector.position.y = 0.6;
       this.scene.add(this.reflector);
+      // the mirror camera skips small detail
+      this.reflector.getReflectionCamera(this.camera).layers.disable(DETAIL);
     }
 
     // ---- procedural instancing --------------------------------------------
@@ -545,7 +667,7 @@ export class Renderer {
 
     // boulders: 3 noise-displaced variants
     const rockVariants = [0, 1, 2].map(v => {
-      let ge = new THREE.IcosahedronGeometry(1, 4);
+      let ge = new THREE.IcosahedronGeometry(1, 3);
       ge.deleteAttribute('normal'); ge.deleteAttribute('uv');
       ge = mergeVertices(ge);
       const p = ge.attributes.position;
@@ -622,8 +744,7 @@ export class Renderer {
       g.add(onLayer1(m));
       const vm = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), this.mat.bone, vertList.length);
       vertList.forEach((v, i) => place(vm, i, v.x, this.heightAt(v.x, v.z) + v.s * 0.2, v.z, v.s, v.s * 0.7, v.s * 1.2, R() * 6));
-      vm.castShadow = true;
-      g.add(onLayer1(vm));
+      g.add(vm);
     }
 
     // crystal clusters around each pan rim
@@ -638,8 +759,7 @@ export class Renderer {
     const cm = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1, 0).scale(0.35, 1.6, 0.35), this.mat.crystal, Math.max(1, crystals.length));
     crystals.forEach((c, i) => place(cm, i, c.x, this.heightAt(c.x, c.z), c.z, c.s, c.s, c.s, R() * 6, Math.sin(c.a) * 0.5, -Math.cos(c.a) * 0.5));
     cm.count = crystals.length;
-    cm.castShadow = true;
-    g.add(cm);
+    g.add(detail(cm));
 
     // thousands of pebbles and scrub, scattered procedurally
     const pebbles = [], scrubs = [];
@@ -664,8 +784,10 @@ export class Renderer {
     const pm = new THREE.InstancedMesh(pebbleGeo, this.mat.pebble, Math.max(1, pebbles.length));
     pebbles.forEach((p, i) => place(pm, i, p.x, this.heightAt(p.x, p.z) - p.s * 0.2, p.z, p.s, p.s * 0.6, p.s, R() * 6));
     pm.count = pebbles.length;
+    pm.userData.total = pebbles.length;
     pm.receiveShadow = true;
-    g.add(pm);
+    this.pebbleMesh = pm;
+    g.add(detail(pm));
     const twig = new THREE.ConeGeometry(0.08, 1, 4).translate(0, 0.5, 0);
     const parts = [];
     for (let k = 0; k < 7; k++) {
@@ -676,132 +798,188 @@ export class Renderer {
     const sm2 = new THREE.InstancedMesh(mergeGeometries(parts), this.mat.scrub, Math.max(1, scrubs.length));
     scrubs.forEach((s, i) => place(sm2, i, s.x, this.heightAt(s.x, s.z) - 1, s.z, s.s, s.s, s.s, R() * 6));
     sm2.count = scrubs.length;
-    sm2.castShadow = true;
-    g.add(sm2);
+    sm2.userData.total = scrubs.length;
+    this.scrubMesh = sm2;
+    g.add(detail(sm2));
 
     this.setQuality(this.quality);
   }
 
   // ------------------------------------------------------------ skimmers
-  makeSkimmer(color) {
+  makeSkimmer(color, hullType = 0) {
     const grp = new THREE.Group();
     const hullMat = new THREE.MeshPhysicalMaterial({
       color, map: this.tex.hull.map, normalMap: this.tex.hull.normalMap, roughnessMap: this.tex.hull.roughnessMap,
       metalnessMap: this.tex.hull.metalnessMap, metalness: 1, roughness: 1, clearcoat: 0.6, clearcoatRoughness: 0.25,
     });
-    const hull = new THREE.Mesh(this.geo.hull, hullMat);
+    const hull = new THREE.Mesh(this.geo[['hull', 'hull1', 'hull2'][hullType % 3]], hullMat);
     const canopy = new THREE.Mesh(this.geo.canopy, this.mat.canopy);
     const engMat = new THREE.MeshStandardMaterial({ color: 0x2a2a30, metalness: 0.9, roughness: 0.35 });
     const glowCol = new THREE.Color(color).lerp(new THREE.Color(1, 0.7, 0.4), 0.5);
     const nozzleMat = new THREE.MeshBasicMaterial({ color: glowCol.clone().multiplyScalar(3) });
     grp.add(hull, canopy);
-    const plumes = [];
-    for (const side of [-1, 1]) {
-      const e = new THREE.Mesh(this.geo.engine, engMat); e.position.set(-0.45, 0.24, side * 0.5);
-      const n = new THREE.Mesh(this.geo.nozzle, nozzleMat); n.position.set(-0.77, 0.24, side * 0.5);
-      const p = new THREE.Mesh(this.geo.plume, this.mat.exhaust); p.position.set(-0.76, 0.24, side * 0.5);
-      grp.add(e, n, p); plumes.push(p);
-    }
-    grp.traverse(o => { if (o.isMesh && o.material !== this.mat.exhaust) { o.castShadow = true; o.receiveShadow = true; o.layers.enable(1); } });
+    grp.add(new THREE.Mesh(this.geo.strips[hullType % 3], nozzleMat));   // team-colour light strips (bloom)
+    grp.add(new THREE.Mesh(this.geo.engines, engMat));
+    grp.add(new THREE.Mesh(this.geo.nozzles, nozzleMat));
+    const plume = new THREE.Mesh(this.geo.plumes, this.mat.exhaust);
+    grp.add(plume);
+    const plumes = [plume];
+    // only the hull casts shadows and blocks god rays: small parts aren't worth extra passes
+    hull.castShadow = true; hull.layers.enable(1);
+    hull.receiveShadow = true;
     const shield = new THREE.Mesh(this.geo.shield, this.mat.shield);
     grp.add(shield);
+    const relicMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), this.relic.children[0].material);
+    relicMesh.position.set(-0.1, 1.1, 0);
+    relicMesh.visible = false;
+    grp.add(relicMesh);
+    const ring = new THREE.Mesh(this.geo.ring, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uP: { value: 0 }, uTime: { value: 0 }, uCol: { value: new THREE.Color(color) } },
+      vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `varying vec2 vP; uniform float uP, uTime; uniform vec3 uCol;
+        void main(){ float d = length(vP); if (d > 1.0) discard;
+          float a = atan(vP.y, vP.x) / 6.28318 + 0.5;
+          float band = smoothstep(0.8, 0.86, d) * smoothstep(1.0, 0.94, d);
+          float fill = step(a, uP);
+          vec3 c = mix(vec3(0.2, 0.5, 0.6) * 0.5, vec3(0.6, 2.2, 2.6), fill) * band;
+          c += vec3(0.4, 1.2, 1.4) * smoothstep(0.8, 0.0, d) * 0.08 * (0.6 + 0.4 * sin(uTime * 8.0));
+          gl_FragColor = vec4(c, band * (0.4 + fill * 0.6)); }`,
+    }));
+    ring.visible = false;
+    ring.frustumCulled = false;
+    this.scene.add(ring);
     const under = new THREE.Mesh(this.geo.glowPlane, new THREE.MeshBasicMaterial({
       map: this.tex.glow, color: new THREE.Color(color).multiplyScalar(0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     this.scene.add(grp, under);
-    return { grp, hullMat, nozzleMat, glowCol, plumes, shield, under, x: 0, z: 0, a: 0, s: 0, bank: 0, init: false };
+    return { grp, hullMat, nozzleMat, glowCol, plumes, shield, under, ring, relicMesh, x: 0, z: 0, a: 0, s: 0, bank: 0, turn: 0,
+      alive: false, trailT: 0, init: false };
   }
 
   // ------------------------------------------------------------ effects
   burst(x, z, color, n = 40, power = 1) {
-    const base = new THREE.Color(color);
+    const base = this.burstCol.set(color);
     const y = this.heightAt(x, z);
-    for (let i = 0; i < n && this.particles.length < 800; i++) {
+    for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2, sp = (120 + Math.random() * 260) * power;
-      this.particles.push({
-        x, y: y + 5, z, vx: Math.cos(a) * sp, vy: (200 + Math.random() * 380) * power, vz: Math.sin(a) * sp,
-        life: 1.2 + Math.random() * 0.8, s: 2 + Math.random() * 5, c: base.clone().offsetHSL(0, 0, (Math.random() - 0.5) * 0.2),
-      });
+      this.tmpCol.copy(base).offsetHSL(0, 0, (Math.random() - 0.5) * 0.2);
+      this.spawnParticle(x, y + 5, z, Math.cos(a) * sp, (200 + Math.random() * 380) * power, Math.sin(a) * sp,
+        1.2 + Math.random() * 0.8, 2 + Math.random() * 5, this.tmpCol);
+      this.particles[this.particles.length - 1] && (this.particles[this.particles.length - 1].floor = y);
     }
   }
   shake(amount) { this.shakeAmt = Math.max(this.shakeAmt, amount); }
   flashOnce(amount) { this.flash = Math.max(this.flash, amount); }
 
   // ------------------------------------------------------------ per frame
+  // ctx: { players: interpolated rows, shards: Map(id -> [x,y,v]), state: latest server state, myId, roster }
   render(dt, ctx) {
     this.time += dt;
-    const { state, myId, roster } = ctx;
+    this.frameNo++;
     if (!this.map) { this.renderIdle(dt); return; }
+    const { players = [], shards, state, myId, roster } = ctx;
     const T = this.time;
     const k = 1 - Math.exp(-dt * 12);
     const dummy = this.dummy || (this.dummy = new THREE.Object3D());
     const radiusFor = s => 16 + Math.sqrt(Math.max(0, s)) * 2.3;
+    const onGlassAt = (x, z) => { for (const pn of this.map.pans) if ((x - pn.x) ** 2 + (z - pn.y) ** 2 < pn.r * pn.r) return true; return false; };
 
-    // ---- skimmers
-    const seen = new Set();
+    // ---- skimmers (positions arrive already interpolated / predicted)
+    const seen = this.seenSet || (this.seenSet = new Set());
+    seen.clear();
     let me = null;
-    if (state) for (const p of state.players) {
-      const [id, x, y, ang, shards, alive, prot, boost] = p;
+    for (const p of players) {
+      const { id, x, y, a: ang, shards: sh, alive, flags } = p;
       seen.add(id);
-      const info = roster.get(id) || { color: '#ffffff', name: '' };
+      const info = roster.get(id) || { color: '#ffffff', name: '', hull: 0 };
       let s = this.players.get(id);
-      if (!s) { s = this.makeSkimmer(info.color); this.players.set(id, s); }
-      if (!s.init || Math.hypot(s.x - x, s.z - y) > 400) { s.x = x; s.z = y; s.a = ang; s.s = shards; s.init = true; }
-      s.x += (x - s.x) * k; s.z += (y - s.z) * k; s.s += (shards - s.s) * k;
+      if (!s) { s = this.makeSkimmer(info.color, info.hull || 0); this.players.set(id, s); }
+      if (!s.init) { s.s = sh; s.a = ang; s.init = true; }
       let da = ang - s.a; while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
-      s.a += da * k;
-      s.bank += (Math.max(-0.5, Math.min(0.5, da * 3)) - s.bank) * k;
+      s.turn += (da / Math.max(dt, 1e-3) - s.turn) * k;
+      s.a = ang;
+      s.x = x; s.z = y; s.s += (sh - s.s) * k;
+      s.bank += (Math.max(-0.5, Math.min(0.5, -s.turn * 0.12)) - s.bank) * k;
       const R = radiusFor(s.s);
-      s.grp.visible = s.under.visible = !!alive;
-      if (id === myId) me = { x: s.x, z: s.z, R, alive: !!alive };
-      if (!alive) continue;
-      const gh = this.heightAt(s.x, s.z);
+      const wasAlive = s.alive;
+      s.alive = !!alive;
+      s.grp.visible = s.under.visible = s.alive;
+      s.dash = flags & 1; s.relic = flags & 2; s.boost = flags & 4; s.prot = flags & 8; s.bankP = (flags >> 4) / 15;
+      if (id === myId) me = { x: s.x, z: s.z, R, alive: s.alive, s };
+      if (!s.alive) { s.ring.visible = false; continue; }
+      if (!wasAlive) s.trailT = 0;
+      const glass = onGlassAt(s.x, s.z);
+      const gh = glass ? 0.6 : this.heightAt(s.x, s.z);
       const hx = this.heightAt(s.x + 12, s.z) - this.heightAt(s.x - 12, s.z);
       const hz = this.heightAt(s.x, s.z + 12) - this.heightAt(s.x, s.z - 12);
-      const onGlass = this.map.pans.some(pn => Math.hypot(s.x - pn.x, s.z - pn.y) < pn.r);
-      const hover = (onGlass ? 0.6 : gh) + R * 0.22 + Math.sin(T * 3 + id) * R * 0.04;
-      s.grp.position.set(s.x, Math.max(hover, onGlass ? 0.6 + R * 0.22 : hover), s.z);
+      s.grp.position.set(s.x, gh + R * 0.22 + Math.sin(T * 3 + id) * R * 0.04, s.z);
       s.grp.rotation.set(0, 0, 0);
       s.grp.rotateY(-s.a);
-      // pitch with the slope ahead, roll into turns
       const fx = Math.cos(s.a), fz = Math.sin(s.a);
-      s.grp.rotateZ(Math.atan2(-(hx * fx + hz * fz), 24) * (onGlass ? 0 : 0.8));
+      s.grp.rotateZ(Math.atan2(-(hx * fx + hz * fz), 24) * (glass ? 0 : 0.8));
       s.grp.rotateX(s.bank);
-      s.grp.scale.setScalar(R);
-      const boosting = !!boost;
-      s.nozzleMat.color.copy(s.glowCol).multiplyScalar(boosting ? 9 : 2.5 + Math.sin(T * 20 + id) * 0.3);
-      for (const pl of s.plumes) { pl.visible = boosting; pl.scale.set(1.2 + Math.random() * 0.9, 1, 1); }
-      s.shield.visible = !!prot;
-      if (prot) this.mat.shield.opacity = 0.12 + 0.08 * Math.sin(T * 10);
-      s.under.position.set(s.x, (onGlass ? 0.7 : gh) + 1.2, s.z);
-      s.under.scale.setScalar(R * (boosting ? 4.2 : 3.2));
+      s.grp.scale.setScalar(R * (s.dash ? 1.08 : 1));
+      const hot = s.boost || s.dash;
+      s.nozzleMat.color.copy(s.glowCol).multiplyScalar(s.dash ? 14 : hot ? 9 : 2.5 + Math.sin(T * 20 + id) * 0.3);
+      for (const pl of s.plumes) {
+        // stretch the merged plumes from the nozzle plane (x = -0.76), not from the hull centre
+        const S = (s.dash ? 2.6 : 1.2) + Math.random() * 0.9, w = s.dash ? 1.4 : 1;
+        pl.visible = hot; pl.scale.set(S, w, 1); pl.position.set(0.76 * (S - 1), 0.24 * (1 - w), 0);
+      }
+      s.shield.visible = !!s.prot;
+      if (s.prot) this.mat.shield.opacity = 0.12 + 0.08 * Math.sin(T * 10);
+      s.under.position.set(s.x, gh + 1.2, s.z);
+      s.under.scale.setScalar(R * (hot ? 4.2 : 3.2));
+      // relic carried above the hull
+      s.relicMesh.visible = !!s.relic;
+      if (s.relic) s.relicMesh.rotation.y = T * 2;
+      // banking progress ring on the glass
+      s.ring.visible = s.bankP > 0;
+      if (s.ring.visible) {
+        s.ring.position.set(s.x, 1.5, s.z);
+        s.ring.scale.setScalar(R * 2.2);
+        s.ring.material.uniforms.uP.value = s.bankP;
+        s.ring.material.uniforms.uTime.value = T;
+      }
+      // sand spray behind moving skimmers (cheap, pooled particles)
+      s.trailT -= dt;
+      if (!glass && s.trailT <= 0 && this.P.pebbles > 0.5) {
+        s.trailT = hot ? 0.03 : 0.09;
+        const bx = s.x - fx * R * 0.9, bz = s.z - fz * R * 0.9;
+        this.spawnParticle(bx + (Math.random() - 0.5) * R * 0.6, gh + 2, bz + (Math.random() - 0.5) * R * 0.6,
+          -fx * 60 + (Math.random() - 0.5) * 80, 60 + Math.random() * 90, -fz * 60 + (Math.random() - 0.5) * 80,
+          0.5 + Math.random() * 0.4, 1.5 + Math.random() * 2.5 * (R / 20), this.sandCol);
+      }
     }
     for (const [id, s] of this.players) if (!seen.has(id)) {
-      this.scene.remove(s.grp, s.under); s.hullMat.dispose(); s.nozzleMat.dispose(); s.under.material.dispose();
+      this.scene.remove(s.grp, s.under, s.ring); s.hullMat.dispose(); s.nozzleMat.dispose(); s.under.material.dispose(); s.ring.material.dispose();
       this.players.delete(id);
     }
 
     // ---- shards
     let n = 0;
-    if (state) {
-      const sh = state.shards, cyan = new THREE.Color(0.3, 1.7, 2.4), pink = new THREE.Color(2.6, 0.5, 1.9), gold = new THREE.Color(2.6, 1.6, 0.4);
-      for (let i = 0; i < sh.length && n < 2000; i += 3) {
-        const x = sh[i], z = sh[i + 1], v = sh[i + 2];
+    if (shards) {
+      const C = this.shardCols;
+      const cam = this.camTarget;
+      for (const sh of shards.values()) {
+        if (n >= 2000) break;
+        const x = sh[0], z = sh[1], v = sh[2];
+        if (Math.abs(x - cam.x) > 1500 || Math.abs(z - cam.z) > 1300) continue;   // off screen
         const sz = v >= 5 ? 9 : v >= 2 ? 7 : 5;
         const ph = (x * 0.037 + z * 0.051) % 6.28;
-        const onGlass = this.map.pans.some(pn => (x - pn.x) ** 2 + (z - pn.y) ** 2 < pn.r * pn.r);
-        const gy = onGlass ? 0.6 : this.cachedHeight(x, z);
+        const gy = onGlassAt(x, z) ? 0.6 : this.cachedHeight(x, z);
         dummy.position.set(x, gy + sz * 1.6 + Math.sin(T * 2.2 + ph) * 2.5, z);
         dummy.rotation.set(0, T * 1.5 + ph, 0.25);
         dummy.scale.setScalar(sz);
         dummy.updateMatrix();
         this.shards.setMatrixAt(n, dummy.matrix);
-        const c = v >= 5 ? pink : v >= 2 ? gold : cyan;
-        this.shards.setColorAt(n, c);
+        const ci = v >= 5 ? 2 : v >= 2 ? 1 : 0;
+        this.shards.setColorAt(n, C[ci]);
         dummy.position.set(x, gy + 1.5, z); dummy.rotation.set(0, 0, 0); dummy.scale.setScalar(sz * 7);
         dummy.updateMatrix();
         this.shardPools.setMatrixAt(n, dummy.matrix);
-        this.shardPools.setColorAt(n, c.clone().multiplyScalar(0.22));
+        this.shardPools.setColorAt(n, C[ci + 3]);
         n++;
       }
     }
@@ -810,23 +988,24 @@ export class Renderer {
     if (this.shards.instanceColor) this.shards.instanceColor.needsUpdate = true;
     if (this.shardPools.instanceColor) this.shardPools.instanceColor.needsUpdate = true;
 
-    // ---- burrowers
+    // ---- burrowers, relic, meteors, rings
     this.updateBurrowers(state, dt);
+    this.updateEventFx(state, dt);
+    this.updateRings(dt);
 
-    // ---- particles
+    // ---- particles (swap-remove, no allocations)
+    const P = this.particles;
     let pc = 0;
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    for (let i = 0; i < P.length;) {
+      const p = P[i];
       p.life -= dt;
+      if (p.life <= 0) { P[i] = P[P.length - 1]; P.pop(); this.particlePool.push(p); continue; }
       p.vy -= 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
-      const gy = this.heightAt(p.x, p.z);
-      if (p.y < gy) { p.y = gy; p.vy *= -0.25; p.vx *= 0.6; p.vz *= 0.6; }
-      if (p.life <= 0) { this.particles.splice(i, 1); continue; }
-    }
-    for (const p of this.particles) {
+      if (p.y < p.floor) { p.y = p.floor; p.vy *= -0.25; p.vx *= 0.6; p.vz *= 0.6; }
       dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(p.x, p.z, 0);
       dummy.scale.setScalar(p.s * Math.min(1, p.life * 2)); dummy.updateMatrix();
       this.particleMesh.setMatrixAt(pc, dummy.matrix); this.particleMesh.setColorAt(pc, p.c); pc++;
+      i++;
     }
     this.particleMesh.count = pc;
     this.particleMesh.instanceMatrix.needsUpdate = true;
@@ -834,19 +1013,33 @@ export class Renderer {
 
     // ---- storm wall
     const stormStart = this.W * 0.72;
-    const storming = state && state.phase === 'playing' && state.storm < stormStart - 1;
+    const storming = state && state.ph === 'playing' && state.st < stormStart - 1;
     this.storm.visible = !!storming;
     if (storming) {
-      this.storm.scale.set(state.storm, 520, state.storm);
+      this.storm.scale.set(state.st, 520, state.st);
       this.storm.position.set(this.W / 2, -40, this.W / 2);
       this.storm.material.uniforms.uTime.value = T;
     }
 
     // ---- camera
-    if (me) this.camTarget.lerp(new THREE.Vector3(me.x, this.heightAt(me.x, me.z), me.z), 1 - Math.exp(-dt * 9));
-    const zoom = me ? Math.min(1.7, 1 + (me.R - 16) / 90) : 1.2;
+    if (ctx.cinematic) {
+      const a = T * 0.05;
+      this.v3.set(this.W / 2 + Math.cos(a) * 700, 0, this.W / 2 + Math.sin(a) * 700);
+      this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 2));
+    } else if (me) {
+      this.v3.set(me.x, this.heightAt(me.x, me.z), me.z);
+      // follow tightly: the skimmer is already smooth, so lag here only adds felt latency
+      this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 14));
+    } else if (ctx.follow) {
+      this.v3.set(ctx.follow.x, this.heightAt(ctx.follow.x, ctx.follow.y), ctx.follow.y);
+      this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 4));
+    }
+    let zoom = me ? Math.min(1.7, 1 + (me.R - 16) / 90) : 1.2;
+    if (ctx.cinematic) zoom = 1.05;
+    this.zoom = this.zoom === undefined ? zoom : this.zoom + (zoom - this.zoom) * (1 - Math.exp(-dt * 3));
     const cam = this.camera;
-    cam.position.copy(this.camTarget).addScaledVector(CAM_OFFSET, zoom);
+    cam.position.copy(this.camTarget).addScaledVector(CAM_OFFSET, this.zoom);
+    if (ctx.cinematic) { cam.position.y -= 230; }
     this.shakeAmt *= Math.exp(-dt * 5);
     cam.position.x += (Math.random() - 0.5) * this.shakeAmt;
     cam.position.y += (Math.random() - 0.5) * this.shakeAmt;
@@ -855,7 +1048,7 @@ export class Renderer {
     this.sky.position.copy(cam.position);
 
     // ---- lights follow the action
-    const focus = this.camTarget.clone().add(new THREE.Vector3(0, 0, -150));
+    const focus = this.v3b.copy(this.camTarget); focus.z -= 150;
     this.sun.position.copy(focus).addScaledVector(SUN_DIR, 2500);
     this.sun.target.position.copy(focus);
     this.sun.target.updateMatrixWorld();
@@ -863,16 +1056,26 @@ export class Renderer {
     this.lightCam.lookAt(focus);
     this.lightCam.updateMatrixWorld();
     this.lightCam.updateProjectionMatrix();
-    if (this.reflector) this.reflector.material.uniforms.uTime.value = T;
+
+    // ---- glass: real mirror only when a pan is on screen and the preset allows it
+    this.projScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.projScreen);
+    const panVisible = this.panSpheres && this.panSpheres.some(sp => this.frustum.intersectsSphere(sp));
+    if (this.reflector) {
+      this.reflector.visible = !!(panVisible && this.P.mirror);
+      this.glassCheap.visible = !!panVisible && !this.P.mirror;
+      this.reflector.material.uniforms.uTime.value = T;
+      this.glassCheap.material.uniforms.uTime.value = T;
+    }
 
     // ---- labels
-    this.updateLabels(state, roster, myId);
+    this.updateLabels(players, roster, myId);
 
     // ---- grading reacts to the game
     const gu = this.gradePass.uniforms;
-    const meOutside = me && storming && Math.hypot(me.x - this.W / 2, me.z - this.W / 2) > state.storm;
+    const meOutside = me && storming && Math.hypot(me.x - this.W / 2, me.z - this.W / 2) > state.st;
     gu.uStorm.value += ((meOutside ? 0.85 : storming ? 0.3 : 0) - gu.uStorm.value) * k * 0.5;
-    gu.uDeath.value += ((me && !me.alive && state.phase === 'playing' ? 1 : 0) - gu.uDeath.value) * k * 0.6;
+    gu.uDeath.value += ((me && !me.alive && state && state.ph === 'playing' ? 1 : 0) - gu.uDeath.value) * k * 0.6;
     this.flash *= Math.exp(-dt * 4);
     gu.uFlash.value = this.flash;
     gu.uTime.value = T;
@@ -880,9 +1083,110 @@ export class Renderer {
     this.renderFrame(dt);
   }
 
+  // ---- pooled particles
+  spawnParticle(x, y, z, vx, vy, vz, life, size, color) {
+    if (this.particles.length >= 800) return;
+    const p = this.particlePool.pop() || { c: new THREE.Color() };
+    p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.life = life; p.s = size; p.floor = y - 2;
+    p.c.copy(color);
+    this.particles.push(p);
+  }
+
+  // expanding shockwave rings (sand pulse, meteor impacts, banking)
+  ring(x, z, radius, color, life = 0.6, width = 0.12) {
+    let r = this.ringPool.find(o => !o.mesh.visible);
+    if (!r) {
+      const mesh = new THREE.Mesh(this.geo.ring, new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        uniforms: { uT: { value: 0 }, uCol: { value: new THREE.Color() }, uW: { value: 0.12 } },
+        vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+        fragmentShader: `varying vec2 vP; uniform float uT, uW; uniform vec3 uCol;
+          void main(){ float d = length(vP); float r = uT;
+            float a = smoothstep(uW, 0.0, abs(d - r)) * (1.0 - uT) + smoothstep(r, 0.0, d) * 0.15 * (1.0 - uT);
+            if (d > 1.0) discard; gl_FragColor = vec4(uCol * a, a); }`,
+      }));
+      mesh.layers.set(DETAIL);
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      r = { mesh, t: 0, life: 1 };
+      this.ringPool.push(r);
+    }
+    r.mesh.visible = true; r.t = 0; r.life = life;
+    r.mesh.position.set(x, (this.map && this.map.pans.some(pn => Math.hypot(x - pn.x, z - pn.y) < pn.r) ? 0.6 : this.heightAt(x, z)) + 3, z);
+    r.mesh.scale.setScalar(radius * 2);
+    r.mesh.material.uniforms.uCol.value.set(color);
+    r.mesh.material.uniforms.uW.value = width;
+  }
+
+  updateRings(dt) {
+    for (const r of this.ringPool) {
+      if (!r.mesh.visible) continue;
+      r.t += dt / r.life;
+      if (r.t >= 1) { r.mesh.visible = false; continue; }
+      r.mesh.material.uniforms.uT.value = 1 - Math.pow(1 - r.t, 2.2);
+    }
+  }
+
+  updateEventFx(state, dt) {
+    const T = this.time;
+    // relic lying on the sand
+    const rel = state && state.rel;
+    this.relic.visible = !!(rel && !rel[2]);
+    if (this.relic.visible) {
+      const gy = this.heightAt(rel[0], rel[1]);
+      this.relic.position.set(rel[0], gy + 26 + Math.sin(T * 2) * 5, rel[1]);
+      this.relic.rotation.set(0.3, T * 1.2, 0);
+      this.relicBeam.position.set(rel[0], gy, rel[1]);
+      this.relicBeam.material.opacity = 0.35 + 0.15 * Math.sin(T * 4);
+    }
+    this.relicBeam.visible = this.relic.visible;
+    // meteor impact markers
+    const met = (state && state.met) || [];
+    for (let i = 0; i < this.meteorFx.length || i < met.length; i++) {
+      if (!this.meteorFx[i]) this.meteorFx.push(this.makeMeteorFx());
+      const fx = this.meteorFx[i], m = met[i];
+      fx.marker.visible = fx.rock.visible = !!m;
+      if (!m) continue;
+      const gy = this.heightAt(m[0], m[1]);
+      fx.marker.position.set(m[0], gy + 3, m[1]);
+      fx.marker.material.uniforms.uP.value = Math.max(0, 1 - m[2] / 1.6);
+      fx.marker.material.uniforms.uTime.value = T;
+      // the falling rock streaks in from the sun side during the last second
+      const tl = Math.max(0, m[2]);
+      fx.rock.visible = tl < 1.2;
+      if (fx.rock.visible) {
+        const h = tl / 1.2;
+        fx.rock.position.set(m[0] - SUN_DIR.x * 1800 * h, gy + 1800 * h + 10, m[1] - SUN_DIR.z * 1800 * h);
+        fx.rock.rotation.set(T * 4, T * 3, 0);
+      }
+    }
+  }
+
+  makeMeteorFx() {
+    const marker = new THREE.Mesh(this.geo.ring, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uP: { value: 0 }, uTime: { value: 0 } },
+      vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `varying vec2 vP; uniform float uP, uTime;
+        void main(){ float d = length(vP); if (d > 1.0) discard;
+          float edge = smoothstep(0.9, 0.97, d) * smoothstep(1.0, 0.97, d);
+          float inner = smoothstep(0.03, 0.0, abs(d - (1.0 - uP)));
+          float cross = (smoothstep(0.03, 0.0, abs(vP.x)) + smoothstep(0.03, 0.0, abs(vP.y))) * step(d, 0.25);
+          float pulse = 0.6 + 0.4 * sin(uTime * (10.0 + uP * 20.0));
+          vec3 c = vec3(2.6, 1.2, 0.5) * (edge * pulse + inner + cross) + vec3(0.5, 0.15, 0.05) * 0.4;
+          gl_FragColor = vec4(c, clamp(edge + inner + cross + 0.12, 0.0, 1.0)); }`,
+    }));
+    marker.scale.setScalar(180);
+    marker.layers.set(DETAIL);
+    marker.frustumCulled = false;
+    const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(14, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 1.6, 0.5) }));
+    this.scene.add(marker, rock);
+    return { marker, rock };
+  }
+
   updateBurrowers(state, dt) {
     const T = this.time, dummy = this.dummy;
-    const list = state ? state.burrowers : [];
+    const list = state && state.b ? state.b : [];
     while (this.burrowerFx.length < list.length) this.burrowerFx.push(this.makeBurrowerFx());
     let mc = 0;
     this.burrowerFx.forEach((fx, i) => {
@@ -1021,31 +1325,43 @@ export class Renderer {
     return { disc, worm, base, cx: NaN, cz: NaN, size: 0, lastState: null };
   }
 
-  updateLabels(state, roster, myId) {
-    const seen = new Set();
-    if (state) for (const p of state.players) {
-      const id = p[0], s = this.players.get(id);
-      if (!s || !p[5]) continue;
+  updateLabels(players, roster, myId) {
+    const seen = this.labelSeen || (this.labelSeen = new Set());
+    seen.clear();
+    const v = this.v3;
+    for (const p of players) {
+      const id = p.id, s = this.players.get(id);
+      if (!s || !p.alive) continue;
       seen.add(id);
       let el = this.labels.get(id);
       if (!el) { el = document.createElement('div'); el.className = 'label'; this.labelsEl.appendChild(el); this.labels.set(id, el); }
       const info = roster.get(id) || { name: '?' };
-      const txt = `${info.name} · ${p[4]}`;
+      const txt = `${p.flags & 2 ? '◆ ' : ''}${info.name} · ${p.shards}`;
       if (el.textContent !== txt) el.textContent = txt;
       el.classList.toggle('mine', id === myId);
+      el.classList.toggle('relic', !!(p.flags & 2));
       const R = s.grp.scale.x;
-      const v = new THREE.Vector3(s.x, s.grp.position.y + R * 1.3, s.z).project(this.camera);
-      if (v.z > 1) { el.style.display = 'none'; continue; }
-      el.style.display = '';
-      el.style.transform = `translate(-50%, -100%) translate(${(v.x * 0.5 + 0.5) * innerWidth}px, ${(-v.y * 0.5 + 0.5) * innerHeight}px)`;
+      v.set(s.x, s.grp.position.y + R * 1.3, s.z).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > 1.2 || Math.abs(v.y) > 1.2) { if (el.style.display !== 'none') el.style.display = 'none'; continue; }
+      if (el.style.display) el.style.display = '';
+      el.style.transform = `translate(-50%, -100%) translate(${((v.x * 0.5 + 0.5) * innerWidth) | 0}px, ${((-v.y * 0.5 + 0.5) * innerHeight) | 0}px)`;
     }
     for (const [id, el] of this.labels) if (!seen.has(id)) { el.remove(); this.labels.delete(id); }
   }
 
+  // world position -> screen pixels (for floating numbers)
+  toScreen(x, z, lift = 30) {
+    const v = this.v3.set(x, this.heightAt(x, z) + lift, z).project(this.camera);
+    if (v.z > 1) return null;
+    return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight };
+  }
+
   renderFrame(dt) {
     const r = this.renderer;
-    // 1. sun depth for volumetrics
-    if (this.volMat.uniforms.uSteps.value > 0) {
+    // 1. sun depth for volumetrics (every frame on Ultra, every other frame otherwise)
+    const every = this.P.lightEvery;
+    if (this.P.vol > 0 && every && (this.frameNo % every === 0 || !this.lightReady)) {
+      this.lightReady = true;
       this.scene.overrideMaterial = this.depthOnly;
       const bg = this.scene.background; this.scene.background = null;
       r.setRenderTarget(this.lightRT);
@@ -1055,11 +1371,12 @@ export class Renderer {
       this.scene.background = bg;
     }
     // 2. main scene (the reflector renders its mirror pass during this)
-    r.shadowMap.needsUpdate = true;
+    r.shadowMap.needsUpdate = this.P.shadow > 0;
     r.setRenderTarget(this.sceneRT);
     r.clear();
     r.render(this.scene, this.camera);
-    // 3. volumetric light, half resolution
+    // 3. volumetric light, reduced resolution
+    if (this.P.vol > 0) {
     const u = this.volMat.uniforms;
     u.uProjInv.value.copy(this.camera.projectionMatrixInverse);
     u.uViewInv.value.copy(this.camera.matrixWorld);
@@ -1068,6 +1385,7 @@ export class Renderer {
     u.uTime.value = this.time;
     r.setRenderTarget(this.volRT);
     this.volQuad.render(r);
+    }
     r.setRenderTarget(null);
     // 4. composite -> bloom -> grade -> FXAA
     this.composer.render(dt);
@@ -1081,13 +1399,12 @@ export class Renderer {
   }
 
   // mouse position -> point on the ground (game coordinates)
-  screenToGround(mx, my) {
-    const ndc = new THREE.Vector2(mx / innerWidth * 2 - 1, -(my / innerHeight) * 2 + 1);
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(ndc, this.camera);
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.camTarget.y);
-    const hit = new THREE.Vector3();
-    if (!ray.ray.intersectPlane(plane, hit)) return null;
-    return { x: hit.x, y: hit.z };
+  screenToGround(mx, my, out = {}) {
+    this.ndc.set(mx / innerWidth * 2 - 1, -(my / innerHeight) * 2 + 1);
+    this.ray.setFromCamera(this.ndc, this.camera);
+    this.groundPlane.constant = -this.camTarget.y;
+    if (!this.ray.ray.intersectPlane(this.groundPlane, this.v3b)) return null;
+    out.x = this.v3b.x; out.y = this.v3b.z;
+    return out;
   }
 }
