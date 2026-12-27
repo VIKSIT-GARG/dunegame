@@ -22,12 +22,16 @@ Everything is generated in code: there are no image or model files.
 
 | Technique | Where you see it |
 |---|---|
-| Procedural instancing | Thousands of pebbles, scrub, wind-swaying dune-crest grass, crystal clusters, rock and spire variants, fossil ribs and glowing fuel crystals, all drawn as GPU instances from a seeded layout. Every instance gets its own tint, foliage sways in a vertex shader, and heavy types are split into culled chunks. |
-| PBR textures | Sand, sandstone and painted hull plating, with albedo, normal, roughness and metalness maps generated at startup (1024² on Ultra). Sand grains glint in the low sun, ripples bend around the dunes, hull paint chips along the seams, and rocks have baked cavity AO. Rocks use world-space triplanar mapping, so there are no seams. |
-| Planar reflections | All glass pans share one mirror plane. Using the mirror's depth, the glass blurs each reflection more the further the reflected object is from it. Skimmers cut V-shaped wakes that bend the reflection and catch the sun. |
-| Emissive bloom | A custom dual-filter bloom with a soft-knee threshold and procedural lens dirt. It catches fuel crystals (which flare when collected), engine nozzles, white-hot dash plumes, flares, thumpers, and the burrowers' cracks and throats. The Hunger's blind view is its own look: dark sand, glowing contour lines and sonar ripples. |
-| Volumetric light | A ray-marched pass through wind-blown dust, using a depth map from the sun so spires and ribs cut real light shafts. Accumulating samples over time cuts the noise about 4×, a depth-aware upsample stops halos at edges, and glowing objects light the dust. |
-| Color grading | ACES tone mapping, then one lookup into a 32³ LUT blended from five moods: calm dusk, final minute, storm, victory and death. Chromatic aberration kicks in on dashes and impacts and is off for reduced motion. Vignette and grain finish it. |
+| Procedural instancing | Thousands of pebbles, scrub, wind-swaying dune-crest grass, crystal clusters, rock and spire variants, fossil ribs and glowing fuel crystals, all drawn as GPU instances from a seeded layout. Smaller crystals grow around the rim clusters at a density set by the graphics preset. Foliage sways in a vertex shader, and heavy types are split into culled chunks. |
+| PBR textures | Sand, sandstone and painted hull plating, with albedo, normal, roughness and metalness maps generated at startup (1024² on Ultra). Sand grains glint in the low sun, ripples bend around the dunes, hull paint chips along the seams, and rocks have baked cavity AO. Worm trails reuse sand normal and roughness maps, while rim crystals pick up fine rock facets. Rocks use world-space triplanar mapping, so there are no seams. |
+| Planar reflections | On High and Ultra, all glass pans share one mirror plane. Distortion fades at the screen edge. Using the mirror's depth, the glass blurs each reflection more the further the reflected object is from it. Skimmers cut V-shaped wakes that bend the reflection and catch the sun. |
+| Emissive bloom | A custom dual-filter bloom with a soft-knee threshold and procedural lens dirt. A soft rolloff keeps the ship visible between bright exhaust trails. Bloom catches fuel crystals (which flare when collected), engine nozzles, white-hot dash plumes, flares, thumpers, and the burrowers' cracks and throats. The Hunger's blind view is its own look: dark sand, glowing contour lines and sonar ripples. |
+| Volumetric light | A ray-marched pass through wind-blown dust, using a depth map from the sun so spires and ribs cut real light shafts. Accumulating samples over time cuts the noise about 4×, a depth-aware upsample stops halos at edges, and glowing objects light the dust. On Medium and above, the pilot’s exhaust lights dust during boost and dash when a light slot is free. Flares and attacks take priority. |
+| Color grading | ACES tone mapping, then one lookup into a 32³ LUT blended from six moods including calm dusk, final minute, storm, victory, death and blind vision. The two flight grades soften bright highlights while keeping cooler shadows. Chromatic aberration kicks in on dashes and impacts and is off for reduced motion. Vignette and grain finish it. |
+
+The hangar previews your selected hull and paint against the glass basin at sunset.
+In flight, twin trails follow your turns and break when you teleport. Enable reduced
+motion on your device before loading the game to disable the trails and hangar drift.
 
 Choose **Settings → Graphics** to switch between Lite (2D) and the four 3D presets
 (Low, Medium, High, Ultra). The game remembers your choice. Without a saved choice, it
@@ -122,6 +126,7 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 - `public/js/renderer.js`: the 3D renderer (three.js, WebGL 2), post-processing chain and graphics presets
 - `public/js/lite.js` draws the same game from above using Canvas 2D.
 - `public/js/sand.js` animates the moving sand and worm dive in Lite and 3D.
+- `public/js/exhaust.js` samples the pilot’s engine trails for both renderers.
 - `public/js/steering.js` maps controls to a heading and guides a skimmer around rocks toward glass.
 - `public/js/glass-run.js` runs the solo course and draws gates, the racing line and a local ghost.
 - `public/js/textures.js`: procedural PBR texture generator

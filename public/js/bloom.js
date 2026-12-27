@@ -15,7 +15,7 @@ export class DualBloomPass extends Pass {
     for (let i = 0; i < this.maxLevels; i++) {
       this.mips.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
     }
-    // 1. prefilter + first downsample: 13-tap box blend with a soft-knee threshold
+    // 1. prefilter + first downsample: 5-tap box blend with a soft-knee threshold
     this.prefilter = new THREE.ShaderMaterial({
       uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: threshold }, uKnee: { value: knee } },
       vertexShader: VERT,
@@ -33,7 +33,11 @@ export class DualBloomPass extends Pass {
           vec3 e = texture2D(tSrc, vUv).rgb;
           // weighted so single bright pixels don't flicker (karis-style average of the groups)
           vec3 col = e * 0.5 + (a + b + c + d) * 0.125;
-          col = min(col, vec3(60.0));
+          // Compress extreme emitters before spreading light. A shared scale
+          // keeps the hue of team strips and leaves the direct image untouched.
+          float peak = max(col.r, max(col.g, col.b));
+          float excess = max(peak - 1.5, 0.0);
+          col *= (peak - excess + excess / (1.0 + excess * 0.55)) / max(peak, 1e-4);
           gl_FragColor = vec4(knee(col), 1.0);
         }`,
       depthTest: false, depthWrite: false,

@@ -1,6 +1,7 @@
 // The Hunger 3D renderer: "Glass Dunes at Dusk", plus the burrower's blind view.
 // Features: procedural instancing, procedural PBR textures, planar reflections on the
 // glass pans, emissive bloom, ray-marched volumetric light through dust, color grading.
+import { Exhaust, LIMIT } from './exhaust.js';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -204,7 +205,7 @@ const PAN_S = { value: new Array(MAX_PANS).fill(1) };
 const CRACK = { value: 0 };
 const PAN_GLSL = `
   uniform float uCrack;
-  varying float vS;
+  varying float vS; varying vec2 vPan;
   float pH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   vec2 pH2(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
   // distance to the nearest voronoi cell border (crack lines)
@@ -235,6 +236,20 @@ const PAN_GLSL = `
     c += vec3(5.0, 1.3, 0.3) * line * uCrack * (0.7 + 0.3 * sin(uTime * 3.0 + wp.x * 0.05));
     return c;
   }
+  // Amber light breaks into short streaks on the cobalt glass. Reuse
+  // the existing surface normal and wake instead of sampling another map.
+  vec3 panSunset(vec3 c, float e, vec2 slope) {
+    vec2 p = vPan / vS;
+    float h = p.y - 0.22 * p.x + slope.y * 0.09;
+    float band = 1.0 - smoothstep(0.0, 0.45, abs(h - 0.12));
+    float beam = 1.0 - smoothstep(0.0, 0.44, abs(p.x + 0.32 + slope.x * 0.15));
+    float streak = smoothstep(0.65, 1.0, sin(h * 178.0 + slope.x * 4.0));
+    vec3 tint = vec3(0.0, 0.036, 0.074) * (1.0 + p.y);
+    tint += vec3(0.17, 0.052, 0.018) * band;
+    tint += vec3(0.78, 0.34, 0.09) * beam * beam * band * (0.32 + streak);
+    float shore = smoothstep(0.45, 0.94, e);
+    return c + (tint + vec3(0.0, 0.12, 0.13) * shore * shore) * (1.0 - uCrack);
+  }
   vec3 panBlind(vec3 c, float e, vec3 wp) {
     if (uBlind <= 0.001) return c;
     // a dark no-go disc: faint diagonal hatching and a dull red rim
@@ -248,6 +263,40 @@ const PAN_GLSL = `
 const MARGIN = 1100;          // terrain beyond the arena edge
 const CAM_OFFSET = new THREE.Vector3(0, 540, 380);
 export const GROUND_SCALE_Y = CAM_OFFSET.y / CAM_OFFSET.length();
+// Both engine ribbons share one dynamic mesh and a fixed index buffer.
+function engineRibbons() {
+  const path = new Exhaust(), geometry = new THREE.BufferGeometry();
+  const positions = new THREE.BufferAttribute(new Float32Array(LIMIT * 12), 3).setUsage(THREE.DynamicDrawUsage);
+  const colors = new THREE.BufferAttribute(new Float32Array(LIMIT * 12), 3).setUsage(THREE.DynamicDrawUsage);
+  const indices = [];
+  for (let i = 0; i < (LIMIT - 1) * 4; i += 2) indices.push(i, i + 1, i + 4, i + 4, i + 1, i + 5);
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', positions);
+  geometry.setAttribute('color', colors);
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    transparent: true, vertexColors: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending, fog: false,
+  }));
+  mesh.material.forceSinglePass = true;
+  mesh.visible = mesh.frustumCulled = false;
+  function station(i, side, x, z, p, light) {
+    const width = 0.5 + light * 2.4;
+    for (let j = 0; j < 2; j++) {
+      const n = 4 * i + side + 1 + j, offset = j ? width : -width;
+      positions.setXYZ(n, x - p.dy * offset, p.h, z + p.dx * offset);
+      colors.setXYZ(n, light * 0.18, light * 1.55, light * 2.2);
+    }
+  }
+  return { mesh, update(p, time, height) {
+    path.sample(p, time, height);
+    mesh.visible = path.points.length > 1;
+    if (!mesh.visible) return;
+    path.trace(time, station);
+    geometry.setDrawRange(0, (path.points.length - 1) * 12);
+    positions.needsUpdate = colors.needsUpdate = true;
+  } };
+}
+
 const SKIM_R = 18;            // skimmers are one fixed size now
 const WORM_R = 46;            // burrower body radius (visual)
 const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
@@ -390,6 +439,8 @@ export class Renderer {
     r.shadowMap.autoUpdate = false;
 
     this.scene = new THREE.Scene();
+    this.ribbons = engineRibbons();
+    this.scene.add(this.ribbons.mesh);
     this.camera = new THREE.PerspectiveCamera(42, 1, 5, 12000);
     this.camera.layers.enable(DETAIL);
     this.camera.layers.enable(MAIN_ONLY);
@@ -781,14 +832,18 @@ export class Renderer {
       pebble: triplanar(new THREE.MeshStandardMaterial({ map: t.rock.map, normalMap: t.rock.normalMap, roughness: 0.95, color: 0xb09080 }), 1 / 30),
       scrub: windy(new THREE.MeshStandardMaterial({ color: 0x5a5a2c, roughness: 0.9, flatShading: true }), this.wind, 0.16),
       grass: windy(new THREE.MeshStandardMaterial({ color: 0x8a7a3c, roughness: 0.95, side: THREE.DoubleSide }), this.wind, 0.22),
-      crystal: new THREE.MeshStandardMaterial({ color: 0x9fe6ee, roughness: 0.05, metalness: 0.1, emissive: 0x2aa8c0, emissiveIntensity: 0.6, envMapIntensity: 2.2 }),
+      crystal: new THREE.MeshStandardMaterial({ color: 0x9fe6ee,
+        normalMap: t.rock.normalMap, normalScale: new THREE.Vector2(0.12, 0.12),
+        roughnessMap: t.rock.roughnessMap, roughness: 0.24, metalness: 0.1, emissive: 0x2aa8c0, emissiveIntensity: 0.6, envMapIntensity: 2.2 }),
       flesh: new THREE.MeshStandardMaterial({ color: 0x4a2a1e, roughness: 0.45, normalMap: t.rock.normalMap, normalScale: new THREE.Vector2(1.5, 1.5) }),
       fleshInner: new THREE.MeshStandardMaterial({ color: 0x4a2a1e, roughness: 0.45, normalMap: t.rock.normalMap, normalScale: new THREE.Vector2(1.5, 1.5), side: THREE.DoubleSide }),
-      mound: new THREE.MeshStandardMaterial({ roughness: 1, color: 0xc0884f }),
+      mound: new THREE.MeshStandardMaterial({ roughness: 1, color: 0xc0884f,
+        normalMap: t.sand.normalMap, normalScale: new THREE.Vector2(0.65, 0.65),
+        roughnessMap: t.sand.roughnessMap }),
       maw: new THREE.MeshBasicMaterial({ vertexColors: true }),
       exhaust: new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.4, 0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       // dashing plumes run white-hot so the bloom flares around them
-      exhaustDash: new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 8, 4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+      exhaustDash: new THREE.MeshBasicMaterial({ color: new THREE.Color(9, 3.8, 1.2), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       canopy: new THREE.MeshStandardMaterial({ color: 0x0a1a22, roughness: 0.04, metalness: 0.2, envMapIntensity: 2.5, emissive: 0x0a3040, emissiveIntensity: 0.6 }),
     };
     t.rock.normalMap.repeat.set(3, 3);
@@ -1046,6 +1101,7 @@ export class Renderer {
 
   // ------------------------------------------------------------ world build
   buildWorld(world, map) {
+    this.ribbons.update(null);
     if (this.worldGroup) { this.scene.remove(this.worldGroup); this.worldGroup.traverse(o => o.geometry && o.geometry.dispose()); }
     if (this.reflector) { this.scene.remove(this.reflector); this.reflector.dispose(); this.reflector = null; }
     this.W = world; this.map = map; this.heightCache.clear();
@@ -1106,7 +1162,7 @@ export class Renderer {
       for (let i = 0; i < edge.length; i++) edge[i] = Math.hypot(c.attributes.position.getX(i), c.attributes.position.getY(i)) / p.r;
       c.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
       c.setAttribute('aPan', new THREE.BufferAttribute(new Float32Array(edge.length).fill(Math.min(pi, MAX_PANS - 1)), 1));
-      c.deleteAttribute('uv'); c.deleteAttribute('normal');
+      c.deleteAttribute('normal');
       c.translate(p.x, -p.y, 0);
       return c;
     });
@@ -1118,8 +1174,8 @@ export class Renderer {
       this.glassCheap = new THREE.Mesh(panGeo.clone(), new THREE.ShaderMaterial({
         uniforms: { tNormal: { value: this.tex.glass }, uTime: this.glassTime, uWake: { value: this.wakeData },
           uBlind: BLIND, uRip: RIPPLES, uPanS: PAN_S, uCrack: CRACK, uMe: ME, uMeFx: MEFX, uTrem: TREM, uBody: BODY },
-        vertexShader: `attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}]; varying vec3 vWorld; varying float vEdge; varying float vS;
-          void main(){ vEdge = aEdge; vS = uPanS[int(aPan + 0.5)]; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+        vertexShader: `attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}]; varying vec3 vWorld; varying float vEdge; varying float vS; varying vec2 vPan;
+          void main(){ vPan = uv * 2.0 - 1.0; vEdge = aEdge; vS = uPanS[int(aPan + 0.5)]; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
         fragmentShader: `uniform sampler2D tNormal; varying vec3 vWorld; varying float vEdge;
           ${WAKE_GLSL}
           ${RIPPLE_GLSL}
@@ -1135,6 +1191,7 @@ export class Renderer {
             // wake crests catch the low sun as thin ember lines
             vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
             c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
+            c = panSunset(c, e, n.xy + wk * 2.0);
             float rim = smoothstep(0.93, 1.0, e);
             c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);
             c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, e) * (1.0 - rim) * 0.25;
@@ -1156,8 +1213,8 @@ export class Renderer {
             uShimmer: { value: 0 }, uBlind: { value: 0 }, uRip: { value: null }, uPanS: { value: null }, uCrack: { value: 0 },
             uMe: { value: null }, uMeFx: { value: null }, uTrem: { value: null }, uBody: { value: null } },
           vertexShader: `uniform mat4 textureMatrix; attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}];
-            varying vec4 vUv; varying vec3 vWorld; varying float vEdge; varying float vS;
-            void main(){ vUv = textureMatrix * vec4(position, 1.0); vEdge = aEdge; vS = uPanS[int(aPan + 0.5)];
+            varying vec4 vUv; varying vec3 vWorld; varying float vEdge; varying float vS; varying vec2 vPan;
+            void main(){ vUv = textureMatrix * vec4(position, 1.0); vPan = uv * 2.0 - 1.0; vEdge = aEdge; vS = uPanS[int(aPan + 0.5)];
               vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz;
               gl_Position = projectionMatrix * viewMatrix * w; }`,
           fragmentShader: `uniform vec3 color; uniform sampler2D tDiffuse, tNormal, tMirrorDepth;
@@ -1175,13 +1232,18 @@ export class Renderer {
               vec2 nuv = vWorld.xz / 260.0;
               vec3 n = texture2D(tNormal, nuv + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
               vec3 n2 = texture2D(tNormal, nuv * 2.7 - vec2(0.0, uTime * 0.006)).xyz * 2.0 - 1.0;
-              vec2 dist = (n.xy + n2.xy * 0.5) * 0.018 + wakeSlope(vWorld.xz) * 0.03;
+              vec2 wk = wakeSlope(vWorld.xz);
+              vec2 dist = (n.xy + n2.xy * 0.5) * 0.018 + wk * 0.03;
               // heat shimmer just inside the fused rim
               dist += uShimmer * smoothstep(0.78, 0.97, e) * vec2(sin(vWorld.x * 0.08 + uTime * 5.0), cos(vWorld.z * 0.09 + uTime * 4.3)) * 0.006;
-              vec2 ruv = vUv.xy / vUv.w + dist;
+              vec2 uv = vUv.xy / vUv.w;
+              // Taper distortion before it stretches the last row of mirror texels.
+              vec2 edge = min(uv, 1.0 - uv);
+              vec2 ruv = uv + dist * smoothstep(0.0, 0.045, min(edge.x, edge.y));
               // glossy reflection: the further the reflected surface is from the glass, the
               // wider the blur (crisp where a hull touches its reflection, soft for tall spires)
-              float surf = length(cameraPosition - vWorld);
+              // Depth reconstruction gives axial distance, as does perspective clip W.
+              float surf = vUv.w;
               float gap = max(viewDist(ruv) - surf, 0.0);
               float radius = clamp(gap * 0.035, 0.0, 14.0);
               vec3 refl = texture2D(tDiffuse, ruv).rgb;
@@ -1196,13 +1258,13 @@ export class Renderer {
                 refl = acc / wsum;
               }
               vec3 V = normalize(cameraPosition - vWorld);
-              float fres = 0.32 + 0.68 * pow(1.0 - max(V.y, 0.0), 4.0);   // dark volcanic glass
+              vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
+              float fres = 0.32 + 0.68 * pow(1.0 - clamp(dot(V, Hn), 0.0, 1.0), 4.0);
               vec3 base = vec3(0.006, 0.016, 0.022);
               vec3 c = (base + refl * fres * vec3(0.42, 0.6, 0.68)) * color;
               // wake crests catch the low sun as thin ember lines
-              vec2 wk = wakeSlope(vWorld.xz);
-              vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
               c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
+              c = panSunset(c, e, n.xy + wk * 2.0);
               float rim = smoothstep(0.93, 1.0, e);
               c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);               // hot fused rim (blooms a little)
               c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, e) * (1.0 - rim) * 0.25;
@@ -1374,6 +1436,21 @@ export class Renderer {
       for (let i = 0; i < n; i++) {
         const a = R() * Math.PI * 2, d = p.r + 4 + R() * 26;
         crystals.push({ x: p.x + Math.cos(a) * d, z: p.y + Math.sin(a) * d, a, s: 3 + R() * 9, ry: R() * 6, t: R() });
+      }
+    }
+    // Separate seed keeps the surrounding rocks and vegetation fixed across tiers.
+    const scatter = rng(map.seed ^ 0xa421);
+    const roots = crystals.length;
+    for (let i = 0; i < roots; i++) {
+      const root = crystals[i];
+      for (let j = 0; j < 3; j++) {
+        const a = root.a + (scatter() - 0.5) * Math.PI;
+        const d = root.s * (0.42 + scatter() * 0.85);
+        const s = root.s * (0.25 + scatter() * 0.48);
+        if (scatter() < this.P.pebbles) {
+          crystals.push({ x: root.x + Math.cos(a) * d, z: root.z + Math.sin(a) * d,
+            a, s, ry: a + j, t: root.t });
+        }
       }
     }
     const crystalBase = new THREE.Color(1, 1, 1);
@@ -1779,7 +1856,7 @@ export class Renderer {
       s.grp.rotateX(s.bank);
       s.grp.scale.setScalar(R * (s.dash ? 1.08 : 1));
       const hot = s.boost || s.dash;
-      s.nozzleMat.color.copy(s.glowCol).multiplyScalar(s.dash ? 14 : hot ? 9 : 2.5 + Math.sin(T * 20 + id) * 0.3);
+      s.nozzleMat.color.copy(s.glowCol).multiplyScalar(s.dash ? 6 : hot ? 4 : 2.5 + Math.sin(T * 20 + id) * 0.3);
       for (const pl of s.plumes) {
         // stretch the merged plumes from the nozzle plane (x = -0.76), not from the hull centre
         const S = (s.dash ? 2.6 : 1.2) + Math.random() * 0.9, w = s.dash ? 1.4 : 1;
@@ -1798,6 +1875,9 @@ export class Renderer {
           0.5 + Math.random() * 0.4, 1.5 + Math.random() * 2.5 * (R / 20), this.sandCol);
       }
     }
+    const pilot = !this.reduceMotion && !hideSkimmers && me?.role === 0 ? me.s : null;
+    this.ribbons.update(pilot && { id: myId, x: pilot.x, y: pilot.z, a: pilot.a, flags: pilot.flags },
+      T, pilot && pilot.grp.position.y + SKIM_R * 0.24);
     for (const [id, s] of this.players) if (!seen.has(id)) this.dropPlayer(id, s);
 
     // ---- fuel pickups (hidden in the blind view)
@@ -2016,6 +2096,17 @@ export class Renderer {
       if (g.t >= g.life) { this.glows.splice(i, 1); continue; }
       if (gi >= 4) continue;
       vu.uGlow.value[gi].set(g.x, g.y, g.z, g.s * (1 - g.t / g.life)); vu.uGlowCol.value[gi++].setRGB(g.r, g.g, g.b);
+    }
+    // Keep danger signals first. Only the pilot lights their own exhaust,
+    // so a burrower never sees a hidden player through the dust.
+    if (volOn && !hideSkimmers && me && me.role === 0 && gi < 4) {
+      const s = me.s;
+      if (s.dash || s.boost) {
+        const trail = me.R * (s.dash ? 2.1 : 1.4);
+        vu.uGlow.value[gi].set(s.x - Math.cos(s.a) * trail, s.grp.position.y,
+          s.z - Math.sin(s.a) * trail, s.dash ? 1.1 : 0.38);
+        vu.uGlowCol.value[gi++].setRGB(2.6, 0.95, 0.24);
+      }
     }
     for (; gi < 4; gi++) vu.uGlow.value[gi].w = 0;
     this.renderFrame(dt);
