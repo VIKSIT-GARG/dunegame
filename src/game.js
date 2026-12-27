@@ -289,7 +289,7 @@ class Room {
     if (this.phase === 'drop') this.resetPlayer(p);
     if (seat) {
       // Transfer the craft, never the bot's score, identity or input history.
-      for (const key of ['x', 'y', 'angle', 'fuel', 'dcd', 'flares', 'thumpersLeft', 'charge', 'shieldUsed', 'guardT', 'noiseT', 'noiseLvl']) p[key] = seat[key];
+      for (const key of ['x', 'y', 'angle', 'fuel', 'dcd', 'blinks', 'flares', 'thumpersLeft', 'charge', 'shieldUsed', 'guardT', 'noiseT', 'noiseLvl']) p[key] = seat[key];
       p.input.a = p.angle;
       p.alive = true;
     }
@@ -343,6 +343,7 @@ class Room {
     p.starve = 0;
     p.fuel = K.FUEL_START;
     p.braking = false;
+    p.blinks = K.BLINKS;
     p.charge = 0;
     p.shieldUsed = false;
     p.guardT = 0;
@@ -374,17 +375,17 @@ class Room {
     return best || { x: C.WORLD / 2, y: C.WORLD / 2 };
   }
 
-  // input from a client: { s: seq, a: angle, b: boost, brake: air brake, d: dash, f: flare, h: thumper, e: erupt }
+  // input from a client: { s: seq, a: angle, b: boost, brake: air brake, d: dash, w: teleport, f: flare, h: thumper, e: erupt }
   queueInput(id, inp) {
     const p = this.players.get(id);
     if (!p || p.isBot || (this.phase !== 'hunt' && this.phase !== 'drop')) return;
     const seq = Number(inp.s) | 0;
     if (seq <= p.ack && p.queue.length === 0 && seq !== 0) return;
-    p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, brake: !!inp.brake, d: !!inp.d, f: !!inp.f, h: !!inp.h, e: !!inp.e });
+    p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, brake: !!inp.brake, d: !!inp.d, w: !!inp.w, f: !!inp.f, h: !!inp.h, e: !!inp.e });
     if (p.queue.length > 20) {
       // client is far ahead (lag spike): keep the newest few but don't lose any presses
       const dropped = p.queue.splice(0, p.queue.length - 3);
-      for (const k of ['d', 'f', 'h', 'e']) if (dropped.some(q => q[k])) p.queue[0][k] = true;
+      for (const k of ['d', 'w', 'f', 'h', 'e']) if (dropped.some(q => q[k])) p.queue[0][k] = true;
     }
   }
 
@@ -415,6 +416,13 @@ class Room {
     SIM.launchDash(p, p.input.a);
     p.dcd = SIM.HULLS[p.hull].dashCD || C.DASH_CD;
     this.setNoise(p, C.NOISE_DASH, C.NOISE_DASH_T);
+  }
+
+  tryBlink(p) {
+    const x = p.x, y = p.y;
+    if (!SIM.blink(p, p.input.a, this.simMap)) return;
+    this.setNoise(p, C.NOISE_DASH, C.NOISE_DASH_T);
+    this.skimEvents.push({ k: 'blink', id: p.id, x: r1(x), y: r1(y), tx: r1(p.x), ty: r1(p.y) });
   }
 
   tryFlare(p) {
@@ -476,7 +484,7 @@ class Room {
     b.stun = hit ? C.ERUPT_HIT_STUN : C.ERUPT_MISS_STUN;
     b.outT = b.stun;
     b.ecd = C.ERUPT_CD;
-    this.events.push({ k: 'erupt', id: b.id, x: Math.round(b.x), y: Math.round(b.y), hit });
+    this.events.push({ k: 'erupt', id: b.id, x: Math.round(b.x), y: Math.round(b.y), a: r2(b.angle), hit });
     this.quakes.push({ kind: 'erupt', x: b.x, y: b.y, age: 0, roll: Math.random() });
   }
 
@@ -721,7 +729,8 @@ class Room {
           press = q;
           if (q.s) p.ack = q.s;
         }
-        if (press.d) this.tryDash(p);
+        if (press.w) this.tryBlink(p);
+        else if (press.d) this.tryDash(p);
         if (press.f) this.tryFlare(p);
         if (press.h) this.tryThumper(p);
         if (press.e) this.tryErupt(p);
@@ -858,10 +867,24 @@ class Room {
       crown: p.crown ? 1 : 0, dusk: p.dusk ? 1 : 0, alive: p.alive && this.phase !== 'lobby', score: p.score,
       blind: r2(p.blindT), windup: r2(p.windT), noise: r2(p.noise),
       shield: p.role === ROLE.SKIMMER && p.alive ? (p.shieldUsed ? -1 : p.charge) : undefined,
+      blinks: p.role === ROLE.SKIMMER && p.alive ? p.blinks : undefined,
       guard: p.guardT > 0 ? r2(p.guardT) : undefined,
+      wake: p.role === ROLE.SKIMMER && p.alive && this.phase === 'hunt' ? this.wakesFor(p) : undefined,
       danger: p.role === ROLE.SKIMMER && p.alive && this.phase === 'hunt' ? this.dangerFor(p) : undefined,
       tr: p.role === ROLE.BURROWER && p.alive && this.phase === 'hunt' ? this.tremorsFor(p) : undefined,
     };
+  }
+
+  // Only local disturbances in the sand. A coarse grid keeps the wake
+  // anonymous and distinct from surfaced player rows and minimap markers.
+  wakesFor(p) {
+    const wake = [];
+    for (const b of this.players.values()) {
+      if (!b.alive || b.role !== ROLE.BURROWER || this.surfaced(b)) continue;
+      if (dist2(p.x, p.y, b.x, b.y) > 520 ** 2) continue;
+      wake.push(Math.round(b.x / 16) * 16, Math.round(b.y / 16) * 16);
+    }
+    return wake.length ? wake : undefined;
   }
 
   // Coarse proximity only. No hidden positions, direction, count, or IDs.

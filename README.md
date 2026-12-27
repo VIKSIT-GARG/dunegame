@@ -55,13 +55,15 @@ decides when those actions land.
   Held directions override the pointer. The cyan chevron shows your requested course and the minimap arrow shows your current heading.
 - **Hold X or Brake** for quiet, tight turns. Hold Space, left click or two fingers on the sand to boost. Boost overrides the brake and burns fuel quickly.
 - **Press G or To glass** to glide to the nearest glass pan. Tap the minimap to choose a different pan. The assist steers around rocks and releases once inside the pan. Keep steering to stay on glass. You can steer manually or press G again to cancel.
-- **Watch for tremors.** A pulse warns of nearby hunters and shows the direction and distance to glass. Glass blocks attacks and halves noise, but the pans shrink in the last minute.
+- **Watch the sand.** A moving ridge and a spray of grit trace a nearby worm. It leaps out during an attack and dives back in head first. Only the original strike can hurt you. A pulse warns of nearby hunters and points to glass. Glass blocks attacks and halves noise, but the pans shrink in the last minute.
 - **Grab crystals** as soon as you spawn. Each refuels you and adds one shield charge, or two for a large gold crystal. Five charges block one eruption per round. When the shield breaks, you get one second of protection, a dash reset and enough fuel to escape. Bots can bank four charges for someone taking over. Below 20 fuel, follow the gold diamond to the nearest crystal.
-- **Aim and dash** with Shift or right click for 12 fuel, even when reversing. A crack warns you of a strike. Press **F** during a nearby windup to interrupt it and earn 2 points. Your one flare per round blinds nearby hunters for 3 seconds. **Q** drops a noisy decoy when sabotage is enabled.
+- **Aim and dash** with Shift or right click for 12 fuel, even when reversing.
+- **Double-tap Dash, Shift or right click** to teleport along your heading. The first press still dashes if ready. The second can jump over rocks even if Dash is cooling down or fuel is empty. **TP** shows how many of your two jumps remain this round. You can steer with one thumb while tapping with the other. A blocked landing keeps the charge.
+- **Watch for cracks.** Press **F** during a nearby windup to interrupt it and earn 2 points. Your one flare per round blinds nearby hunters for 3 seconds. **Q** drops a noisy decoy when sabotage is enabled.
 
 ### Glass Run
 
-Follow the gold rings in order. Each of the nine gates restores 35 fuel and resets Dash. All hulls use the same rules here. You have two minutes. Press **R** or tap **Retry** for a fresh attempt. Your fastest time and a ghost of that run stay in this browser's local storage.
+Follow the gold rings in order. Each of the nine gates restores 35 fuel and resets Dash. All hulls use the same rules here. You have two minutes and two teleports per attempt. Press **R** or tap **Retry** for a fresh attempt. Your fastest time and a ghost of that run stay in this browser's local storage.
 
 ### As the Hunger
 
@@ -119,6 +121,7 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 - `public/js/net.js`: client-side prediction and the snapshot interpolation buffer
 - `public/js/renderer.js`: the 3D renderer (three.js, WebGL 2), post-processing chain and graphics presets
 - `public/js/lite.js` draws the same game from above using Canvas 2D.
+- `public/js/sand.js` animates the moving sand and worm dive in Lite and 3D.
 - `public/js/steering.js` maps controls to a heading and guides a skimmer around rocks toward glass.
 - `public/js/glass-run.js` runs the solo course and draws gates, the racing line and a local ghost.
 - `public/js/textures.js`: procedural PBR texture generator

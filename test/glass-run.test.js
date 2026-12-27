@@ -49,3 +49,14 @@ test('Glass Run has a countdown, refills on passing a gate and stops on timeout'
   assert.ok(run.done && !run.finished);
   assert.equal(run.best, null);
 });
+
+test('a solo teleport lands in the gate, spends one charge and resets on retry', async () => {
+  const { run, map, GlassRun } = await setup();
+  run.advance(0, {});
+  run.advance(2, {});
+  for (let i = 0; i < 15; i++) run.step({ a: 0 });
+  run.step({ a: 0, blink: true });
+  assert.equal(run.index, 1);
+  assert.equal(run.p.blinks, 1);
+  assert.equal(new GlassRun(map).p.blinks, 2);
+});

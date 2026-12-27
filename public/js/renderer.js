@@ -906,6 +906,16 @@ export class Renderer {
     this.mounds.count = 0;
     this.scene.add(this.mounds);
 
+    // The ribbed neck follows the jumping head. All visible segments share
+    // one instanced draw, including when several hunters attack together.
+    this.jaws = [];
+    this.necks = onLayer1(new THREE.InstancedMesh(this.mounds.geometry, this.mat.flesh, 8 * 10));
+    this.necks.castShadow = this.necks.receiveShadow = true;
+    this.necks.customDepthMaterial = this.depthMat.inst;
+    this.necks.frustumCulled = false;
+    this.necks.count = 0;
+    this.scene.add(this.necks);
+
     // under-sand glow for burrowers in the blind view: heads and their fading trails
     this.burrowGlow = new THREE.InstancedMesh(this.geo.glowPlane,
       new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 600);
@@ -934,7 +944,7 @@ export class Renderer {
     this.pillars.frustumCulled = false;
     this.pillars.count = 0;
     this.scene.add(this.pillars);
-    this.burrowers = new Map();   // id -> { disc, worm, ... } per burrower player
+    this.burrowers = new Map();   // id -> { disc, trail, ... } per burrower player
     this.rips = [];               // live sonar ripples
     this.emberCol = new THREE.Color(9, 4.2, 1.6);
     this.discPool = []; this.wormPool = [];
@@ -1441,7 +1451,7 @@ export class Renderer {
     fl.core.position.set(x, 60, z); fl.halo.position.set(x, 60, z);
     this.updateThumpers([[x, z, 50]], 0);
     this.ring(x, z, 50, '#ffffff', 0.5, 0.1);
-    const inst = [this.mounds, this.particleMesh, this.burrowGlow, this.pillars, this.shards, this.shardPools];
+    const inst = [this.mounds, this.necks, this.particleMesh, this.burrowGlow, this.pillars, this.shards, this.shardPools];
     const counts = inst.map(m => m.count);
     for (const m of inst) { m.count = 1; this.dummy0 = this.dummy0 || new THREE.Object3D(); this.dummy0.position.set(x, 10, z); this.dummy0.scale.setScalar(10); this.dummy0.updateMatrix(); m.setMatrixAt(0, this.dummy0.matrix); m.instanceMatrix.needsUpdate = true; }
     const glass = [this.glassCheap, this.reflector].filter(Boolean), glassVis = glass.map(g => g.visible);
@@ -1590,6 +1600,16 @@ export class Renderer {
     if (this.blindV > 0.05) this.pillarPing(x, y, 1);
     for (const c of this.cracks) if (c.on && (c.x - x) ** 2 + (c.z - y) ** 2 < 120 * 120) c.t = Math.max(c.t, WINDUP + 0.1);
     this.ca = Math.max(this.ca, 0.6);
+  }
+
+  blink(x, y, tx, ty) {
+    this.ring(x, y, 55, '#73fff4', 0.35, 0.15);
+    this.ring(tx, ty, 82, '#b1fff7', 0.42, 0.1);
+    this.burst(tx, ty, '#85fffe', 28, 0.45);
+    for (let i = 1; i < 12; i++) {
+      const f = i / 12;
+      this.burst(x + (tx - x) * f, y + (ty - y) * f, '#9affff', 3, 0.14);
+    }
   }
 
   eaten(x, y, color = '#ffffff') {
@@ -1827,7 +1847,8 @@ export class Renderer {
     dirty(this.shards, n, true); dirty(this.shardPools, n, true);
 
     // ---- burrowers, ripples, thumpers, flares, cracks, rings
-    this.updateBurrowers(burrowRows, myId, myRole, dt);
+    this.updateBurrowers(burrowRows, myId, myRole, dt, ctx.sand);
+    this.updateBreaches(ctx.sand?.breaches || []);
     this.updateHunt(ctx, me, myRole, dt);
     this.updateRipples(ctx, dt);
     this.updatePillars(dt);
@@ -1982,9 +2003,12 @@ export class Renderer {
       if (gi >= 4 || !f.on || f.env < 0.02) continue;
       vu.uGlow.value[gi].set(f.core.position.x, f.core.position.y, f.core.position.z, 2.2 * f.env); vu.uGlowCol.value[gi++].setRGB(4, 2.4, 1.3);
     }
-    for (const fx of this.burrowers.values()) {
+    for (const jaw of this.jaws) {
       if (gi >= 4) break;
-      if (fx.worm && fx.rise > 0.5 && fx.surfT < 1.6) { const w = fx.worm.position; vu.uGlow.value[gi].set(w.x, this.heightAt(w.x, w.z) + 40, w.z, 1.2 * (1 - fx.surfT / 1.6)); vu.uGlowCol.value[gi++].setRGB(4, 1.4, 0.4); }
+      if (!jaw.visible) continue;
+      const w = jaw.position;
+      vu.uGlow.value[gi].set(w.x, w.y, w.z, 1.2);
+      vu.uGlowCol.value[gi++].setRGB(4, 1.4, 0.4);
     }
     for (let i = this.glows.length - 1; i >= 0; i--) {
       const g = this.glows[i];
@@ -2260,23 +2284,58 @@ export class Renderer {
     disc.geometry.computeBoundingSphere();
   }
 
-  updateBurrowers(rows, myId, myRole, dt) {
+  updateBreaches(breaches) {
+    let count = 0, heads = 0;
+    const d = this.dummy;
+    for (const b of breaches) {
+      for (let i = 0; i < b.body.length; i++) {
+        const p = b.body[i];
+        if (p.height < -p.r * 1.5) continue;
+        const h = this.heightAt(p.x, p.y) + p.height;
+        if (i === 0) {
+          const jaw = this.jaws[heads] || (this.jaws[heads] = this.takeWorm());
+          heads++;
+          jaw.visible = true;
+          jaw.position.set(p.x, h, p.y);
+          jaw.rotation.set(0, -b.a, -p.pitch, 'YXZ');
+          jaw.scale.set(p.r, 36, p.r);
+        } else if (count < this.necks.instanceMatrix.count) {
+          d.position.set(p.x, h, p.y);
+          d.rotation.set(0, -b.a, -p.pitch, 'YXZ');
+          d.scale.set(p.r * 1.14, 15, p.r * 1.14);
+          d.updateMatrix();
+          this.necks.setMatrixAt(count++, d.matrix);
+        }
+      }
+      if (b.impact) {
+        this.burst(b.tx, b.ty, '#f7b765', 45, 0.68);
+        this.ring(b.tx, b.ty, 86, '#ffc674', 0.46, 0.12);
+      }
+    }
+    while (this.jaws.length > heads) {
+      const jaw = this.jaws.pop();
+      jaw.visible = false;
+      this.wormPool.push(jaw);
+    }
+    d.rotation.set(0, 0, 0, 'XYZ');
+    this.necks.count = count;
+    dirty(this.necks, count, false);
+  }
+
+  updateBurrowers(rows, myId, myRole, dt, sand) {
     const T = this.time, dummy = this.dummy;
     const blindView = myRole === 1;
     const B = this.blindV;
     for (const fx of this.burrowers.values()) fx.seen = false;
     for (const b of rows) {
       let fx = this.burrowers.get(b.id);
-      if (!fx) { fx = { trail: [], worm: null, disc: null, rise: 0, windT: -1, surfT: 0, wasSurf: false }; this.burrowers.set(b.id, fx); }
-      fx.seen = true; fx.lost = 0;
+      if (!fx) { fx = { trail: [], disc: null, windT: -1 }; this.burrowers.set(b.id, fx); }
+      fx.seen = true;
       fx.x = b.x; fx.z = b.y; fx.a = b.a; fx.mine = b.id === myId; fx.crown = b.crown;
       const flags = b.flags | 0;
       const windup = !!(flags & 8), surfaced = !!(flags & 4);
       fx.windT = windup ? (fx.windT < 0 ? 0 : fx.windT + dt) : -1;
       const out = surfaced && !windup;
-      fx.surfT = out ? (fx.wasSurf ? fx.surfT + dt : 0) : 0;
-      fx.wasSurf = out;
-      fx.target = windup ? 0.14 * Math.min(1, fx.windT / WINDUP) : out ? 1 : 0;
       // trail of the moving body (the blind view shows it as a bulge and glowing wake)
       const tr = fx.trail, last = tr[tr.length - 1];
       if (last && Math.hypot(last.x - b.x, last.z - b.y) > 600) tr.length = 0;
@@ -2293,24 +2352,34 @@ export class Renderer {
       } else if (fx.disc) { fx.disc.visible = false; this.discPool.push(fx.disc); fx.disc = null; }
     }
     let mc = 0, gc = 0;
+    if (!blindView && sand) for (const pt of sand.wake) {
+      if (mc >= this.mounds.instanceMatrix.count) break;
+      const s = pt.strength;
+      if (s <= 0 || this.onGlass(pt.x, pt.y)) continue;
+      const h = this.heightAt(pt.x, pt.y);
+      const radius = 12 + 16 * s;
+      dummy.position.set(pt.x, h - 7, pt.y);
+      dummy.rotation.set(0, pt.x + pt.y, 0);
+      dummy.scale.set(radius, 6 + 18 * s, radius * 0.88);
+      dummy.updateMatrix();
+      this.mounds.setMatrixAt(mc++, dummy.matrix);
+      if (!pt.sprayed) {
+        pt.sprayed = true;
+        for (let j = 0; j < 5; j++) {
+          const a = 2.4 * j + pt.x;
+          this.spawnParticle(pt.x, h + 7, pt.y, Math.cos(a) * 110, 120 + Math.random() * 100,
+            Math.sin(a) * 110, 0.45, 2 + Math.random() * 3, this.sandCol);
+        }
+      }
+    }
     const G = this.burrowGlow, col = this.tmpCol;
     for (const [id, fx] of this.burrowers) {
       if (!fx.seen) {
-        // gone from view (dived): sink the worm, then forget it
-        fx.target = 0; fx.lost = (fx.lost || 0) + dt;
+        // Only the cached trail can outlive a visible hunter row.
         if (fx.disc) { fx.disc.visible = false; this.discPool.push(fx.disc); fx.disc = null; }
       }
-      fx.rise += (fx.target - fx.rise) * (1 - Math.exp(-dt * (fx.target > fx.rise ? 7 : 3)));
       while (fx.trail.length && T - fx.trail[0].t > 2.6) fx.trail.shift();
-      if (fx.rise > 0.01) {
-        if (!fx.worm) fx.worm = this.takeWorm();
-        const w = fx.worm, H = WORM_R * 1.9, gh = this.heightAt(fx.x, fx.z);
-        w.visible = true;
-        w.position.set(fx.x, gh - H * 1.05 + H * fx.rise, fx.z);
-        w.scale.set(WORM_R * 0.62, H, WORM_R * 0.62);
-        w.rotation.set(Math.sin(T * 2 + id) * 0.06, T * 0.4, Math.cos(T * 1.7) * 0.06);
-      } else if (fx.worm) { fx.worm.visible = false; this.wormPool.push(fx.worm); fx.worm = null; }
-      if (!fx.seen && fx.rise <= 0.01 && fx.lost > 1.5) { this.burrowers.delete(id); continue; }
+      if (!fx.seen && !fx.trail.length) { this.burrowers.delete(id); continue; }
       if (!blindView || !fx.seen) continue;
       // ---- blind view: glowing under-sand body plus a mound-and-ember wake
       const mine = fx.mine;

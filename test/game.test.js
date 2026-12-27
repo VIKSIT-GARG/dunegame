@@ -627,3 +627,59 @@ T('bot pickups leave the final shield charge for the human who takes control', (
   room.step(DT);
   assert.strictEqual(joined.charge, K.SHIELD_CHARGE);
 });
+
+T('teleports clear rocks, respect edges and spend only two charges per skimmer per round', () => {
+  const room = quietRoom();
+  addHumans(room, 2);
+  startHunt(room);
+  clearShards(room);
+  const [p] = skimmers(room), [h] = burrowers(room);
+  place(p, 1200, 1200); place(h, 1800, 1000);
+  room.map.obstacles.push({ x: 1320, y: 1200, r: 32 }, { x: 1440, y: 1200, r: 30 });
+  p.fuel = 0; p.dcd = 1;
+  room.queueInput(p.id, { s: 1, a: 0, w: true });
+  room.queueInput(h.id, { s: 1, a: 0, w: true });
+  room.step(DT);
+  assert.ok(p.x > 1320 && p.x < 1440);
+  assert.ok(Math.hypot(p.x - 1440, p.y - 1200) >= 30 + K.SKIM_RADIUS - 1e-8);
+  assert.strictEqual(room.privateState(p.id).blinks, 1);
+  assert.strictEqual(room.privateState(h.id).blinks, undefined);
+  assert.ok(h.x < 1820);
+  const views = room.sharedViews();
+  assert.strictEqual(views.skim.ev.filter(e => e.k === 'blink').length, 1);
+  assert.ok(!views.burrow.ev.some(e => e.k === 'blink'));
+  place(p, K.WORLD - 5, 1000);
+  room.tryBlink(p);
+  assert.strictEqual(p.blinks, 1);
+  p.input.a = Math.PI;
+  room.tryBlink(p);
+  assert.strictEqual(p.x, K.WORLD - 5 - K.BLINK_RANGE);
+  room.tryBlink(p);
+  assert.strictEqual(p.x, K.WORLD - 5 - K.BLINK_RANGE);
+  assert.strictEqual(p.blinks, 0);
+  room.startDrop();
+  assert.strictEqual(p.blinks, 2);
+});
+
+T('only close skimmers receive coarse underground sand movement, which stops during attacks', () => {
+  const room = quietRoom();
+  addHumans(room, 3);
+  startHunt(room);
+  const [h] = burrowers(room), [near, far] = skimmers(room);
+  place(h, 1202, 1101); place(near, 1400, 1100); place(far, 2300, 1000);
+  assert.deepStrictEqual(room.privateState(near.id).wake, [1200, 1104]);
+  assert.strictEqual(room.privateState(far.id).wake, undefined);
+  assert.strictEqual(room.privateState(h.id).wake, undefined);
+  assert.ok(!room.sharedViews().skim.p.some(row => row[0] === h.id));
+  room.tryErupt(h);
+  assert.strictEqual(room.privateState(near.id).wake, undefined);
+  room.erupt(h);
+  assert.strictEqual(room.privateState(near.id).wake, undefined);
+});
+
+test('a horizontal teleport along the bottom edge is not blocked by floating-point drift', () => {
+  const p = { role: ROLE.SKIMMER, x: 600, y: K.WORLD, blinks: 2 };
+  assert.ok(SIM.blink(p, Math.PI, { obstacles: [] }));
+  assert.strictEqual(p.x, 600 - K.BLINK_RANGE);
+  assert.strictEqual(p.y, K.WORLD);
+});

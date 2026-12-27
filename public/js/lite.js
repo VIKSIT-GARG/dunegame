@@ -22,6 +22,72 @@ function polygon(c, points, fill, stroke) {
   if (stroke) { c.strokeStyle = stroke; c.lineWidth = 1.5; c.stroke(); }
 }
 
+// Sand piles up at the leading edge, then falls away in smaller grains.
+function drawWake(c, wake, blind, now, visible) {
+  for (const p of wake) {
+    const s = p.strength;
+    if (!s || !visible(p.x, p.y, 55)) continue;
+    const r = 10 + 14 * s, age = now - p.start;
+    c.globalAlpha = s;
+    disc(c, p.x + 3, p.y + 6, r, blind ? '#723f90' : '#773c31');
+    disc(c, p.x, p.y, r, blind ? '#a05ac7' : '#edaa5b');
+    disc(c, p.x + 1, p.y + 2, r * 0.84, blind ? '#522764' : '#bb6a3e');
+    c.beginPath(); c.arc(p.x, p.y, r * 0.95, 3.45, 5.45);
+    c.strokeStyle = blind ? '#ffc3fc' : '#ffdc90'; c.lineWidth = 3; c.stroke();
+    for (let i = 0; i < 6; i++) {
+      const a = p.x * 0.73 + p.y + i * 2.4;
+      const d = 17 + age * (23 + 8 * (i % 3));
+      const x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d - 9 * Math.sin(Math.min(1, age * 3) * Math.PI);
+      disc(c, x, y, 1 + i % 3, blind ? '#ffacee' : i % 2 ? '#ffd890' : '#854333');
+    }
+  }
+  c.globalAlpha = 1;
+}
+
+function drawBreach(c, b, now) {
+  c.save();
+  // The offset shadow and articulated body follow the 3D jump.
+  for (const p of b.body) {
+    if (p.height <= 0) continue;
+    disc(c, p.x + p.height * 0.25, p.y + 6, p.r, '#41182b33');
+  }
+  for (let i = b.body.length - 1; i >= 0; i--) {
+    const p = b.body[i];
+    if (p.height < -p.r) continue;
+    const r = p.r + Math.min(0, p.height), y = p.y - 0.82 * p.height;
+    disc(c, p.x, y, r, '#652d26', '#381724', 2);
+    disc(c, p.x - 2, y - 3, r * 0.87, '#b35635');
+    disc(c, p.x, y, r * 0.79, '#73352d');
+    if (i || r < 4) continue;
+    const slope = Math.sin(p.pitch), up = Math.cos(p.pitch);
+    const facing = 0.8 * up + 0.6 * b.dy * slope;
+    if (facing < -0.25) continue;
+    c.save();
+    c.translate(p.x + b.dx * slope * r * 0.58, y + (b.dy * slope - up * 0.82) * r * 0.58);
+    c.rotate(Math.atan2(b.dy * slope - 0.82 * up, b.dx * slope));
+    c.scale(Math.max(0.32, facing), 1);
+    disc(c, 0, 0, r, '#300f20', '#e58344', 3);
+    disc(c, 0, 0, r * 0.59, '#c42b19');
+    disc(c, 0, 0, r * 0.35, '#ff9246');
+    for (let j = 0; j < 18; j++) {
+      c.rotate(TAU / 18);
+      polygon(c, [r * 0.91,-3,r * (j % 2 ? 0.57 : 0.42),0,r * 0.91,3], '#fff2c4');
+    }
+    c.restore();
+  }
+  if (b.landed) {
+    const t = Math.min(1, (now - b.impactTime) / 0.45);
+    c.globalAlpha = 1 - t;
+    disc(c, b.tx, b.ty, 20 + 65 * t, '#ffac5322', '#ffdc96', 3);
+    for (let i = 0; i < 28; i++) {
+      const a = i * 2.4, d = 17 + t * (38 + 12 * (i % 5));
+      disc(c, b.tx + Math.cos(a) * d, b.ty + Math.sin(a) * d - 110 * t * (1 - t),
+        2 + i % 4, i % 2 ? '#ffce80' : '#9f4e32');
+    }
+  }
+  c.restore();
+}
+
 // Prepaint repeating wind lines once, so the per-frame cost is a single fill.
 function dunes(c, blind) {
   const tile = document.createElement('canvas');
@@ -77,6 +143,7 @@ export class LiteRenderer {
     this.effects = this.effects.filter(e => !e.warn || Math.hypot(e.x - x, e.y - y) >= 2);
   }
   erupt(x, y) { this.effects.push({ x, y, t: clock(), life: 0.7 }); }
+  blink(x, y, tx, ty) { this.effects.push({ x, y, tx, ty, t: clock(), life: 0.42, blink: true }); }
   flare(x, y) { this.effects.push({ x, y, t: clock(), life: 0.65, flare: true }); }
 
   render(dt, ctx) {
@@ -109,6 +176,7 @@ export class LiteRenderer {
       c.fillStyle = sun; c.fillRect(0, 0, this.world, this.world);
     }
 
+    if (ctx.sand) drawWake(c, ctx.sand.wake, blind, now, visible);
     this.map.pans.forEach(({ x, y, r }, i) => {
       r = state?.pr?.[i] ?? r;
       if (!visible(x, y, r + 5)) return;
@@ -155,13 +223,27 @@ export class LiteRenderer {
     for (const e of this.effects) {
       const t = (now - e.t) / e.life;
       c.globalAlpha = e.warn ? 0.65 + 0.35 * Math.cos(t * 18) : 1 - t;
+      if (e.blink) {
+        c.save(); c.translate(e.x, e.y); c.rotate(Math.atan2(e.ty - e.y, e.tx - e.x));
+        const d = Math.hypot(e.tx - e.x, e.ty - e.y);
+        disc(c, 0, 0, 33 - t * 30, null, '#95fff7', 4);
+        disc(c, d, 0, 24 + t * 52, null, '#caffff', 3);
+        for (let i = -2; i <= 2; i++) {
+          const from = (0.04 + t * 0.7 + Math.abs(i) * 0.07) * d;
+          const to = d * (1 - Math.abs(i) * 0.03), h = i * 7;
+          polygon(c, [from,h,to,h-2,to,h+2], i === 0 ? '#ffffff' : '#8ffdfc');
+        }
+        c.restore();
+        continue;
+      }
       disc(c, e.x, e.y, e.flare ? 260 * t : ctx.eruptR, e.flare ? '#fff3bc99' : '#ff441866', '#ffdd88', 4);
     }
     c.globalAlpha = 1;
     if (blind && me) disc(c, me.x, me.y, ctx.eruptR, ctx.windup ? '#ff552233' : null, ctx.inRange ? '#ff9245' : '#ffce8c99', 2);
 
+    if (ctx.sand) for (const b of ctx.sand.breaches) drawBreach(c, b, now);
     for (const p of players) {
-      if (!visible(p.x, p.y, 75) || (blind && !p.role)) continue;
+      if (!visible(p.x, p.y, 75) || (blind && !p.role) || (!blind && p.role)) continue;
       const pilot = roster.get(p.id);
       c.save(); c.translate(p.x, p.y); c.rotate(p.a);
       if (p.role) {
