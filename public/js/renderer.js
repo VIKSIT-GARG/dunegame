@@ -121,6 +121,36 @@ function windy(material, timeUniform, amount) {
   return material;
 }
 
+// Wakes on the glass: each skimmer drags a Kelvin-style V of ripples plus a bow ring.
+// Returns a 2D slope used to bend the reflection; finite differences of one height field.
+const WAKE_GLSL = `
+  uniform vec4 uWake[8];        // x, z, heading, strength (0 = unused)
+  uniform float uTime;
+  float wakeH(vec2 p) {
+    float h = 0.0;
+    for (int i = 0; i < 8; i++) {
+      vec4 w = uWake[i];
+      if (w.w <= 0.0) continue;
+      vec2 d = p - w.xy;
+      float r = length(d);
+      if (r > 420.0) continue;
+      vec2 fwd = vec2(cos(w.z), sin(w.z));
+      float along = -dot(d, fwd);                       // distance behind the skimmer
+      float side = abs(d.x * fwd.y - d.y * fwd.x);
+      float arm = abs(side - along * 0.36);             // distance from the V's arms (about 19.5 degrees)
+      float vee = step(0.0, along) * exp(-along / 260.0) * exp(-arm * arm / 300.0);
+      h += sin(arm * 0.32 - along * 0.18 + uTime * 6.0) * vee * w.w;
+      float bow = exp(-pow((r - 26.0) / 14.0, 2.0));     // ring pushed out by the hull
+      h += sin(r * 0.45 - uTime * 9.0) * bow * 0.6 * w.w;
+    }
+    return h;
+  }
+  vec2 wakeSlope(vec2 p) {
+    float e = 2.0;
+    float c = wakeH(p);
+    return vec2(wakeH(p + vec2(e, 0.0)) - c, wakeH(p + vec2(0.0, e)) - c) / e;
+  }`;
+
 export const PRESETS = {
   low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: false, lightEvery: 0, terrainShadow: false, pebbles: 0.35, glint: 0, tex: 512 },
   medium: { pr: 1.0,  shadow: 1024, mirror: 0,    vol: 18, volScale: 0.25, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 0.7,  glint: 1, tex: 512 },
@@ -420,6 +450,8 @@ export class Renderer {
   makeShared() {
     const t = this.tex;
     this.wind = { value: 0 };
+    this.glassTime = { value: 0 };
+    this.wakeData = Array.from({ length: 8 }, () => new THREE.Vector4());
     this.glintUniform = { value: 1 };
     for (const k of ['map', 'normalMap', 'roughnessMap']) t.sand[k].repeat.set(1, 1);
     this.mat = {
@@ -711,16 +743,21 @@ export class Renderer {
       const panGeo = mergeGeometries(discs);
       // cheap glass for Low/Medium: sky-tinted fresnel, no mirror pass
       this.glassCheap = new THREE.Mesh(panGeo.clone(), new THREE.ShaderMaterial({
-        uniforms: { tNormal: { value: this.tex.glass }, uTime: { value: 0 } },
+        uniforms: { tNormal: { value: this.tex.glass }, uTime: this.glassTime, uWake: { value: this.wakeData } },
         vertexShader: `attribute float aEdge; varying vec3 vWorld; varying float vEdge;
           void main(){ vEdge = aEdge; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-        fragmentShader: `uniform sampler2D tNormal; uniform float uTime; varying vec3 vWorld; varying float vEdge;
+        fragmentShader: `uniform sampler2D tNormal; varying vec3 vWorld; varying float vEdge;
+          ${WAKE_GLSL}
           void main(){
             vec3 n = texture2D(tNormal, vWorld.xz / 260.0 + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
+            vec2 wk = wakeSlope(vWorld.xz);
             vec3 V = normalize(cameraPosition - vWorld);
             float fres = 0.32 + 0.68 * pow(1.0 - max(V.y, 0.0), 4.0);
-            vec3 sky = mix(vec3(1.05, 0.52, 0.30) * 1.1, vec3(0.09, 0.13, 0.30), 0.55 + n.x * 0.25);
+            vec3 sky = mix(vec3(1.05, 0.52, 0.30) * 1.1, vec3(0.09, 0.13, 0.30), 0.55 + n.x * 0.25 + (wk.x + wk.y) * 1.2);
             vec3 c = vec3(0.006, 0.016, 0.022) + sky * fres * vec3(0.42, 0.6, 0.68) * 0.6;
+            // wake crests catch the low sun as thin ember lines
+            vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
+            c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
             float rim = smoothstep(0.93, 1.0, vEdge);
             c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);
             c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, vEdge) * (1.0 - rim) * 0.25;
@@ -736,24 +773,54 @@ export class Renderer {
         shader: {
           name: 'GlassPan',
           uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
-            tNormal: { value: this.tex.glass }, uTime: { value: 0 } },
+            tNormal: { value: this.tex.glass }, uTime: { value: 0 }, uWake: { value: null },
+            tMirrorDepth: { value: null }, uNear: { value: 1 }, uFar: { value: 10000 }, uTexel: { value: new THREE.Vector2() },
+            uShimmer: { value: 0 } },
           vertexShader: `uniform mat4 textureMatrix; attribute float aEdge;
             varying vec4 vUv; varying vec3 vWorld; varying float vEdge;
             void main(){ vUv = textureMatrix * vec4(position, 1.0); vEdge = aEdge;
               vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz;
               gl_Position = projectionMatrix * viewMatrix * w; }`,
-          fragmentShader: `uniform vec3 color; uniform sampler2D tDiffuse, tNormal; uniform float uTime;
+          fragmentShader: `uniform vec3 color; uniform sampler2D tDiffuse, tNormal, tMirrorDepth;
+            uniform float uNear, uFar, uShimmer; uniform vec2 uTexel;
             varying vec4 vUv; varying vec3 vWorld; varying float vEdge;
+            ${WAKE_GLSL}
+            float viewDist(vec2 uv) {
+              float z = texture2D(tMirrorDepth, uv).x * 2.0 - 1.0;
+              return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));
+            }
             void main(){
               vec2 nuv = vWorld.xz / 260.0;
               vec3 n = texture2D(tNormal, nuv + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
               vec3 n2 = texture2D(tNormal, nuv * 2.7 - vec2(0.0, uTime * 0.006)).xyz * 2.0 - 1.0;
-              vec2 dist = (n.xy + n2.xy * 0.5) * 0.018;
-              vec3 refl = texture2D(tDiffuse, vUv.xy / vUv.w + dist).rgb;
+              vec2 dist = (n.xy + n2.xy * 0.5) * 0.018 + wakeSlope(vWorld.xz) * 0.03;
+              // heat shimmer just inside the fused rim
+              dist += uShimmer * smoothstep(0.78, 0.97, vEdge) * vec2(sin(vWorld.x * 0.08 + uTime * 5.0), cos(vWorld.z * 0.09 + uTime * 4.3)) * 0.006;
+              vec2 ruv = vUv.xy / vUv.w + dist;
+              // glossy reflection: the further the reflected surface is from the glass, the
+              // wider the blur (crisp where a hull touches its reflection, soft for tall spires)
+              float surf = length(cameraPosition - vWorld);
+              float gap = max(viewDist(ruv) - surf, 0.0);
+              float radius = clamp(gap * 0.035, 0.0, 14.0);
+              vec3 refl = texture2D(tDiffuse, ruv).rgb;
+              if (radius > 0.5) {
+                vec3 acc = refl; float wsum = 1.0;
+                for (int k = 0; k < 10; k++) {
+                  float a = float(k) * 2.39996 + uTime * 0.0;
+                  float rr = sqrt((float(k) + 0.5) / 10.0) * radius;
+                  acc += texture2D(tDiffuse, ruv + vec2(cos(a), sin(a)) * rr * uTexel).rgb;
+                  wsum += 1.0;
+                }
+                refl = acc / wsum;
+              }
               vec3 V = normalize(cameraPosition - vWorld);
               float fres = 0.32 + 0.68 * pow(1.0 - max(V.y, 0.0), 4.0);   // dark volcanic glass
               vec3 base = vec3(0.006, 0.016, 0.022);
               vec3 c = (base + refl * fres * vec3(0.42, 0.6, 0.68)) * color;
+              // wake crests catch the low sun as thin ember lines
+              vec2 wk = wakeSlope(vWorld.xz);
+              vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
+              c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
               float rim = smoothstep(0.93, 1.0, vEdge);
               c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);               // hot fused rim (blooms a little)
               c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, vEdge) * (1.0 - rim) * 0.25;
@@ -762,7 +829,14 @@ export class Renderer {
         },
       });
       this.reflector.material.uniforms.color.value = new THREE.Color(1, 1, 1);
-      this.reflector.material.uniforms.tNormal.value = this.tex.glass;
+      const gu = this.reflector.material.uniforms;
+      gu.tNormal.value = this.tex.glass;
+      gu.uWake.value = this.wakeData;
+      gu.uTime = this.glassTime;
+      const mrt = this.reflector.getRenderTarget();
+      mrt.depthTexture = new THREE.DepthTexture(mrt.width, mrt.height);
+      gu.tMirrorDepth.value = mrt.depthTexture;
+      gu.uTexel.value.set(1 / mrt.width, 1 / mrt.height);
       this.reflector.rotation.x = -Math.PI / 2;
       this.reflector.position.y = 0.6;
       this.scene.add(this.reflector);
@@ -1233,8 +1307,21 @@ export class Renderer {
     if (this.reflector) {
       this.reflector.visible = !!(panVisible && this.P.mirror);
       this.glassCheap.visible = !!panVisible && !this.P.mirror;
-      this.reflector.material.uniforms.uTime.value = T;
-      this.glassCheap.material.uniforms.uTime.value = T;
+      this.glassTime.value = T;
+      if (panVisible) {
+        // up to 8 skimmers, nearest to the camera focus first, drive the wakes
+        const near = players.filter(p => p.alive).sort((a, b) =>
+          ((a.x - this.camTarget.x) ** 2 + (a.y - this.camTarget.z) ** 2) - ((b.x - this.camTarget.x) ** 2 + (b.y - this.camTarget.z) ** 2));
+        for (let i = 0; i < 8; i++) {
+          const p = near[i], w = this.wakeData[i];
+          if (!p) { w.w = 0; continue; }
+          w.set(p.x, p.y, p.a, (p.flags & 1) ? 1.6 : (p.flags & 4) ? 1.25 : 0.85);
+        }
+        const gu = this.reflector.material.uniforms, mrt = this.reflector.getRenderTarget();
+        gu.uNear.value = cam.near; gu.uFar.value = cam.far;
+        gu.uTexel.value.set(1 / mrt.width, 1 / mrt.height);
+        gu.uShimmer.value = this.quality === 'ultra' ? 1 : 0;
+      }
     }
 
     // ---- labels
