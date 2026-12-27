@@ -14,7 +14,7 @@ const THREE_DIR = path.dirname(require.resolve('three')).replace(/[\\/]build$/, 
 const TICK_RATE = 30;
 const SEND_EVERY = Number(process.env.SEND_EVERY) || 1; // 30 snapshots per second: smooth and still tiny
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const MIME = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
 const server = http.createServer((req, res) => {
   let url = req.url.split('?')[0];

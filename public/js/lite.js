@@ -1,5 +1,6 @@
 // Canvas fallback for machines running WebGL in software. The HUD, visibility
 // rules, input, prediction and snapshots are shared with the 3D renderer.
+import { Exhaust } from './exhaust.js';
 const TAU = Math.PI * 2;
 const hulls = [
   [24,0,-16,-16,-10,0,-16,16],
@@ -104,7 +105,55 @@ function dunes(c, blind) {
     g.strokeStyle = blind ? '#9384bb20' : '#f8bf832b';
     g.stroke();
   }
+  if (!blind) {
+    // Periodic wave field gives the crests asymmetric highlights across tile seams.
+    const pixels = g.getImageData(0, 0, 512, 512);
+    let seed = 47;
+    for (let row = 0; row < 512; row++) {
+      const y = row * TAU / 512;
+      for (let col = 0; col < 512; col++) {
+        const x = col * TAU / 512, j = (row * 512 + col) * 4;
+        const phase = y * 2 + x + 0.8 * Math.sin(x + y) + 0.4 * Math.cos(2 * x - y);
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const l = 20 * Math.sin(phase) + 9 * Math.sin(2 * phase) + (seed / 4294967296 - 0.5) * 20;
+        pixels.data[j] += l; pixels.data[j + 1] += l * 0.92; pixels.data[j + 2] += l * 0.5;
+      }
+    }
+    g.putImageData(pixels, 0, 0);
+  }
   return c.createPattern(tile, 'repeat');
+}
+
+// Bake a sunset reflection and the fractured outer rim once, then scale with the pan.
+function glassTile() {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 640;
+  const g = tile.getContext('2d');
+  g.translate(320, 320);
+  const sky = g.createLinearGradient(-80, -320, 80, 320);
+  for (const [k, color] of [[0,'#142341'],[0.36,'#406486'],[0.5,'#bf8278'],[0.57,'#58486a'],[1,'#10283e']]) {
+    sky.addColorStop(k, color);
+  }
+  disc(g, 0, 0, 320, sky);
+  g.clip();
+  const sun = g.createRadialGradient(-110, -47, 1, -110, -47, 170);
+  sun.addColorStop(0, '#fff4b5bb'); sun.addColorStop(1, '#ffb16b00');
+  g.fillStyle = sun; g.fillRect(-320, -320, 640, 640);
+  g.rotate(-0.24);
+  for (let i = 0; i < 145; i++) {
+    const y = i * 2 - 135, x = -95 + Math.sin(i * 39) * (22 + i * 0.6);
+    g.fillStyle = i % 3 ? '#ffe5a83d' : '#fff8da88';
+    g.fillRect(x, y, 5 + (i * 71 % 55), 0.5 + i % 2);
+  }
+  const rim = g.createRadialGradient(0, 0, 212, 0, 0, 320);
+  rim.addColorStop(0, '#00394c00'); rim.addColorStop(0.8, '#096075af');
+  rim.addColorStop(0.94, '#4fc6ce'); rim.addColorStop(1, '#dcffeb');
+  disc(g, 0, 0, 320, rim);
+  for (let i = 0; i < 120; i++) {
+    g.rotate(TAU / 120);
+    polygon(g, [318,-8,286 + i * 29 % 26,4,320,12], i % 3 ? '#bffff332' : '#10234833');
+  }
+  return tile;
 }
 
 export class LiteRenderer {
@@ -112,9 +161,12 @@ export class LiteRenderer {
     // Prefer CPU rasterization here. Routing each primitive through a
     // software WebGL backend is substantially slower on low-end machines.
     this.c = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    this.exhaust = new Exhaust();
+    this.reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.verticalScale = verticalScale;
     this.quality = 'lite';
     this.resScale = 1;
+    this.glass = glassTile();
     this.sand = dunes(this.c, false);
     this.dark = dunes(this.c, true);
     this.resize();
@@ -131,6 +183,7 @@ export class LiteRenderer {
     this.x = this.y = world / 2;
     this.scale = innerHeight / 520;
     this.effects = [];
+    this.exhaust.sample(null);
   }
 
   toScreen(x, y) {
@@ -180,9 +233,13 @@ export class LiteRenderer {
     this.map.pans.forEach(({ x, y, r }, i) => {
       r = state?.pr?.[i] ?? r;
       if (!visible(x, y, r + 5)) return;
-      disc(c, x, y, r, blind ? '#080712' : '#326775', blind ? '#ae503b' : '#b0f9f3', 3);
-      disc(c, x, y, r * 0.94, null, blind ? '#602f35' : '#80e3e577', 2);
-      if (!blind) disc(c, x, y, r * 0.9, '#75d9d522', '#80e3e544');
+      if (blind) {
+        disc(c, x, y, r, '#080712', '#ae503b', 3);
+        disc(c, x, y, r * 0.94, null, '#602f35', 2);
+      } else {
+        c.drawImage(this.glass, x - r, y - r, r * 2, r * 2);
+        disc(c, x, y, r, null, '#d8fff7', 2);
+      }
     });
     if (!blind) {
       for (const { x, y, r, kind } of this.map.obstacles) {
@@ -241,6 +298,23 @@ export class LiteRenderer {
     c.globalAlpha = 1;
     if (blind && me) disc(c, me.x, me.y, ctx.eruptR, ctx.windup ? '#ff552233' : null, ctx.inRange ? '#ff9245' : '#ffce8c99', 2);
 
+    this.exhaust.sample(!blind && !this.reduceMotion && !me?.role ? me : null, now);
+    if (this.exhaust.points.length > 1) {
+      const prev = [];
+      c.save();
+      c.strokeStyle = '#89ffff';
+      c.lineCap = 'round';
+      this.exhaust.trace(now, (i, side, x, y, p, fade) => {
+        const k = side + 1;
+        if (i) {
+          c.globalAlpha = fade;
+          c.lineWidth = 1 + 4 * fade;
+          c.beginPath(); c.moveTo(prev[k], prev[k + 1]); c.lineTo(x, y); c.stroke();
+        }
+        prev[k] = x; prev[k + 1] = y;
+      });
+      c.restore();
+    }
     if (ctx.sand) for (const b of ctx.sand.breaches) drawBreach(c, b, now);
     for (const p of players) {
       if (!visible(p.x, p.y, 75) || (blind && !p.role) || (!blind && p.role)) continue;
@@ -251,9 +325,19 @@ export class LiteRenderer {
         polygon(c, [20,0,-10,-13,-4,0,-10,13], p.id === myId ? '#fff4d3' : '#ff8a3d');
       } else {
         const tail = p.flags & 1 ? 76 : p.flags & 2 ? 50 : 27;
-        polygon(c, [-12,-6,-tail,0,-12,6], '#aff8ff');
-        polygon(c, hulls[pilot?.hull] || hulls[0], pilot?.color || '#fff', '#26162b');
-        polygon(c, [12,0,-7,-5,-5,0,-7,5], '#17203b', '#f8edda');
+        const hull = hulls[pilot?.hull] || hulls[0];
+        c.save(); c.translate(4, 6); polygon(c, hull, '#36172f66'); c.restore();
+        for (const y of [-8, 8]) {
+          polygon(c, [-12,y-3,-tail,y,-12,y+3], tail > 50 ? '#ffaf52' : '#66edf8');
+          polygon(c, [-12,y-1.5,-tail * 0.8,y,-12,y+1.5], '#ffffec');
+        }
+        polygon(c, hull, pilot?.color || '#fff', '#26162b');
+        c.save(); c.clip();
+        polygon(c, [-24,-24,30,-24,30,0,-24,-4], '#fff4c87a');
+        polygon(c, [-24,4,28,0,-24,22], '#18132b88');
+        c.restore();
+        polygon(c, [15,0,1,-5,-10,-4,-6,0,-10,4,1,5], '#17203b', '#f8edda');
+        polygon(c, [10,0,0,-3,-3,0,0,2], '#7bf6ff');
       }
       c.restore();
       if (p.id !== myId && p.role === ctx.myRole && pilot) {

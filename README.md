@@ -29,6 +29,10 @@ Everything is generated in code: there are no image or model files.
 | Volumetric light | A ray-marched pass through wind-blown dust, using a depth map from the sun so spires and ribs cut real light shafts. Accumulating samples over time cuts the noise about 4×, a depth-aware upsample stops halos at edges, and glowing objects light the dust. On Medium and above, the pilot’s exhaust lights dust during boost and dash when a light slot is free. Flares and attacks take priority. |
 | Color grading | ACES tone mapping, then one lookup into a 32³ LUT blended from six moods including calm dusk, final minute, storm, victory, death and blind vision. The two flight grades soften bright highlights while keeping cooler shadows. Chromatic aberration kicks in on dashes and impacts and is off for reduced motion. Vignette and grain finish it. |
 
+The hangar previews your selected hull and paint against the glass basin at sunset.
+In flight, twin trails follow your turns and break when you teleport. Enable reduced
+motion on your device before loading the game to disable the trails and hangar drift.
+
 Choose **Settings → Graphics** to switch between Lite (2D) and the four 3D presets
 (Low, Medium, High, Ultra). The game remembers your choice. Without a saved choice, it
 uses Lite when WebGL 2 is unavailable or a software renderer is detected. The 3D presets
@@ -122,6 +126,7 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 - `public/js/renderer.js`: the 3D renderer (three.js, WebGL 2), post-processing chain and graphics presets
 - `public/js/lite.js` draws the same game from above using Canvas 2D.
 - `public/js/sand.js` animates the moving sand and worm dive in Lite and 3D.
+- `public/js/exhaust.js` samples the pilot’s engine trails for both renderers.
 - `public/js/steering.js` maps controls to a heading and guides a skimmer around rocks toward glass.
 - `public/js/glass-run.js` runs the solo course and draws gates, the racing line and a local ghost.
 - `public/js/textures.js`: procedural PBR texture generator
