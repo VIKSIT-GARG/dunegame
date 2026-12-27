@@ -12,7 +12,7 @@ const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae'
 const DEMO_SEED = 0x5a1d;
 const SIM = window.SSSim;
 // rule constants mirrored from docs/hunger-spec.md (HUD only; the server is authoritative)
-const RULES = { DASH_COST: 18, DASH_CD: 2.5, ERUPT_CD: 2.2, ERUPT_R: 92, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
+const RULES = { DASH_COST: SIM.K.DASH_COST, DASH_CD: SIM.K.DASH_CD, ERUPT_CD: 2.2, ERUPT_R: 92, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
 const NOISE = { cruise: 0.25, boost: 0.7, dash: 1.0, pick: 0.6, pickBig: 0.9, flare: 1.0, empty: 0.1 };
 
 // ---------- settings (persisted)
@@ -630,7 +630,7 @@ function setCharges(btn, n, live) {
 function updateNoise(dt, now) {
   const s = latest; if (!s || !net.pred || net.pred.role !== 0) return;
   const p = net.pred;
-  if (p.dashT > 0 && G.prevDashT <= 0) G.dashNoise = now + 0.4;
+  if (p.dashT > 0 && G.prevDashT <= 0) { G.dashNoise = now + 0.4; sfx.dash(); }
   G.prevDashT = p.dashT;
   // local estimate reacts on the same frame; the server's me.noise (when sent) is the truth
   let n = p.fuel <= 0 ? NOISE.empty : net.boosting ? NOISE.boost : NOISE.cruise;
@@ -746,12 +746,12 @@ function drawMinimap(players, now) {
 }
 
 // ---------- input
-const input = { a: 0, b: false, dash: false, flare: false, thump: false, erupt: false };
+const input = { a: 0, brake: false, b: false, dash: false, flare: false, thump: false, erupt: false };
 const steering = new Steering(GROUND_SCALE_Y);
-let mouseDown = false, spaceDown = false, touchBoost = false;
+let brakeKey = false, brakePointer = false, mouseDown = false, spaceDown = false, touchBoost = false;
 function resetControls(angle = steering.angle) {
   steering.reset(angle);
-  mouseDown = spaceDown = touchBoost = false;
+  brakeKey = brakePointer = input.brake = mouseDown = spaceDown = touchBoost = false;
   input.b = input.dash = input.flare = input.thump = input.erupt = false;
   setScoreboard(false);
 }
@@ -772,6 +772,7 @@ addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
   if (steering.key(e.code, true)) { e.preventDefault(); return; }
+  if (e.code === 'KeyX') brakeKey = true;
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
@@ -781,9 +782,15 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyE' && burrowing()) input.erupt = true;
 });
 addEventListener('keyup', e => {
+  if (e.code === 'KeyX') brakeKey = false;
   if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false);
   steering.key(e.code, false);
 });
+$('abBrake').addEventListener('pointerdown', e => {
+  $('abBrake').setPointerCapture(e.pointerId);
+  brakePointer = true;
+});
+$('abBrake').addEventListener('lostpointercapture', () => brakePointer = false);
 $('abDash').addEventListener('click', () => input.dash = true);
 $('abFlare').addEventListener('click', () => input.flare = true);
 $('abThump').addEventListener('click', () => input.thump = true);
@@ -805,8 +812,10 @@ function pumpInput() {
   if (current !== 'game' || !net.pred || document.hidden) return;
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
   input.a = steering.angle;
+  input.brake = !burrowing() && !input.b && (brakeKey || brakePointer);
+  $('abBrake').classList.toggle('pressed', input.brake);
   for (const inp of net.update(performance.now() / 1000, input)) {
-    send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
+    send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, brake: inp.brake, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
   }
 }
 setInterval(pumpInput, 1000 / (2 * SIM.K.TICK_RATE));

@@ -20,6 +20,10 @@
     BOOST_MULT: 1.7,
     DASH_MULT: 3.0,
     DASH_TIME: 0.22,
+    DASH_COST: 12,
+    DASH_CD: 2.5,
+    SHIELD_CHARGE: 5,
+    BRAKE_MULT: 0.25,
     PAN_SPEED_MULT: 1.18,
     FUEL_MAX: 100,
     FUEL_START: 60,
@@ -97,8 +101,16 @@
     if (Math.abs(p.vy) < 1) p.vy = 0;
   }
 
+  // Call only when the command is accepted. Replay uses the same launch
+  // angle as the server, even if the pilot reverses and dashes in one tick.
+  function launchDash(p, a) {
+    if (Number.isFinite(a)) p.angle = Math.atan2(Math.sin(a), Math.cos(a));
+    p.fuel = Math.max(0, p.fuel - K.DASH_COST);
+    p.dashT = K.DASH_TIME;
+  }
+
   // p: { role, x, y, angle, fuel, dashT, stun, vx, vy, crown, dusk }
-  // input: { a: target angle, b: boost held }
+  // input: { a: target angle, b: boost held, brake: air brake held }
   // Moves the player one tick. Returns { boosting, moving }. Fuel is spent here so
   // prediction matches; pickups, dash costs and noise are server-only.
   function stepPlayer(p, input, dt, map) {
@@ -123,9 +135,12 @@
       return out;
     }
     // skimmer
-    turn(p, input.a, K.SKIM_TURN, dt);
+    const braking = !!input.brake && !input.b && p.dashT <= 0;
+    turn(p, input.a, K.SKIM_TURN * (braking ? 2 : 1), dt);
+    out.braking = braking;
     const boosting = !!input.b && p.fuel > 1;
     let speed = p.fuel > 0 ? K.SKIM_SPEED : K.CRAWL_SPEED;
+    if (braking) speed *= K.BRAKE_MULT;
     if (boosting) speed *= K.BOOST_MULT;
     if (p.dashT > 0) { speed = Math.max(speed, K.SKIM_SPEED * K.DASH_MULT); p.dashT = Math.max(0, p.dashT - dt); }
     if (onPan(map, p.x, p.y)) speed *= K.PAN_SPEED_MULT;
@@ -140,5 +155,5 @@
     return out;
   }
 
-  return { K, ROLE, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, stepPlayer };
+  return { K, ROLE, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, launchDash, stepPlayer };
 });

@@ -476,3 +476,83 @@ T('a burrower feels skimmers close above it, but not on glass or while blinded',
   place(near, hunter.x + 60, hunter.y + 200); hunter.blindT = 2;
   assert.strictEqual(room.privateState(hunter.id).tr.length, 0);   // blinded: nothing
 });
+
+T('air brake tightens the turn quietly, dash reverses immediately, boost releases the brake', () => {
+  const room = quietRoom();
+  const [p] = addHumans(room, 2);
+  room.start(room.host);
+  clearShards(room);
+  place(p, 1200, 1200);
+  room.queueInput(p.id, { s: 1, a: Math.PI, brake: true });
+  room.step(DT);
+  assert.ok(Math.abs(p.angle - 2 * K.SKIM_TURN * DT) < 1e-6);
+  assert.ok(Math.hypot(p.x - 1200, p.y - 1200) < 2);
+  assert.ok(room.noiseOf(p) < C.NOISE_CRUISE);
+  const x = p.x;
+  room.queueInput(p.id, { s: 2, a: Math.PI, d: true, brake: true });
+  room.step(DT);
+  assert.ok(p.x < x - 20);
+  assert.ok(!p.braking);
+  const fuel = p.fuel;
+  room.queueInput(p.id, { s: 3, a: 0, b: true, d: true, brake: true });
+  room.step(DT);
+  assert.ok(p.boosting && !p.braking);
+  assert.ok(p.fuel > fuel - 1, 'cooldown prevents another dash');
+});
+
+T('drop pickups charge one shield, glass saves it, and a block opens a one-second escape window', () => {
+  const room = quietRoom();
+  const [p, h] = addHumans(room, 2);
+  room.start(room.host);
+  room.shards.clear();
+  place(p, 1200, 1200);
+  place(h, 2000, 2000);
+  p.fuel = 10;
+  for (const big of [true, true, false]) room.spawnShard(p.x, p.y, big);
+  room.step(DT);
+  assert.strictEqual(room.privateState(p.id).shield, K.SHIELD_CHARGE);
+  assert.ok(p.fuel >= 66);
+  room.firstEatenLast = h.id;
+  room.startHunt();
+  place(p, 780, 600); place(h, 840, 600);
+  room.erupt(h);
+  assert.strictEqual(p.charge, K.SHIELD_CHARGE);
+  place(p, 830, 600);
+  p.fuel = 0; p.dcd = 1;
+  room.erupt(h);
+  room.erupt(h);
+  assert.strictEqual(h.eats, 0);
+  assert.strictEqual(room.privateState(p.id).shield, -1);
+  assert.ok(p.fuel >= C.DASH_COST && p.dcd === 0 && p.guardT > 0);
+  assert.strictEqual(room.events.filter(e => e.k === 'block').length, 1);
+  for (let i = 0; i < 6; i++) room.spawnShard(p.x, p.y, true);
+  for (let i = 0; i < 32; i++) room.step(DT);
+  place(p, 1200, 1200); place(h, 1200, 1200);
+  room.erupt(h);
+  assert.strictEqual(h.eats, 1);
+  room.startDrop();
+  assert.strictEqual(room.privateState(p.id).shield, 0);
+  assert.strictEqual(p.guardT, 0);
+});
+
+T('danger readings are coarse, private to skimmers, and muted over safe glass', () => {
+  const room = quietRoom();
+  addHumans(room, 3);
+  startHunt(room);
+  const [h] = burrowers(room), [p, q] = skimmers(room);
+  place(h, 840, 600); place(p, 780, 600); place(q, 1100, 600);
+  assert.strictEqual(room.privateState(p.id).danger, 0);
+  assert.strictEqual(room.privateState(q.id).danger, 1);
+  place(p, 890, 600);
+  assert.strictEqual(room.privateState(p.id).danger, 2);
+  assert.strictEqual(room.privateState(h.id).danger, undefined);
+  assert.ok(!room.sharedViews().skim.p.some(row => row[0] === h.id));
+  room.tryErupt(h);
+  room.tryFlare(p);
+  assert.strictEqual(h.windT, 0);
+  assert.ok(h.ecd > 0);
+  assert.ok(room.events.some(e => e.k === 'interrupt' && e.by === p.id));
+  for (let i = 0; i < 20; i++) room.step(DT);
+  assert.strictEqual(p.role, ROLE.SKIMMER);
+  assert.ok(!room.events.some(e => e.k === 'erupt'));
+});
