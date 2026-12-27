@@ -99,7 +99,27 @@ function triplanar(material, scale) {
 function onLayer1(obj) { obj.traverse(o => { if (o.isMesh) o.layers.enable(1); }); return obj; }
 // layer 3: small detail (pebbles, scrub, particles, glow pools) the mirror pass skips
 const DETAIL = 3;
+const MIRROR_ONLY = 4;   // coarse stand-ins only the mirror camera sees
+const MAIN_ONLY = 5;     // full-detail meshes the mirror camera skips
 function detail(obj) { obj.traverse(o => { if (o.isMesh) o.layers.set(DETAIL); }); return obj; }
+
+// GPU wind: bends instanced foliage by height, phase from the instance's world position
+function windy(material, timeUniform, amount) {
+  material.onBeforeCompile = sh => {
+    sh.uniforms.uWind = timeUniform;
+    sh.vertexShader = 'uniform float uWind;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec3 ip = instanceMatrix[3].xyz;
+        float gust = sin(uWind * 0.7 + ip.x * 0.004 - ip.z * 0.003) * 0.5 + 0.5;
+        float w = sin(uWind * 2.1 + ip.x * 0.021 + ip.z * 0.017) * (0.5 + gust) + sin(uWind * 4.3 + ip.x * 0.09) * 0.25;
+        float bend = position.y * position.y * ${amount.toFixed(3)};
+        transformed.x += w * bend;
+        transformed.z += w * bend * 0.6;
+      #endif`);
+  };
+  material.customProgramCacheKey = () => 'windy' + amount;
+  return material;
+}
 
 export const PRESETS = {
   low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: false, lightEvery: 0, terrainShadow: false, pebbles: 0.35 },
@@ -123,6 +143,7 @@ export class Renderer {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(42, 1, 5, 12000);
     this.camera.layers.enable(DETAIL);
+    this.camera.layers.enable(MAIN_ONLY);
     this.camTarget = new THREE.Vector3(1300, 0, 1300);
     this.time = 0;
     this.shakeAmt = 0;
@@ -333,8 +354,7 @@ export class Renderer {
     }
     if (prevShadow !== shadowOn) this.scene.traverse(o => { if (o.material && o.material.needsUpdate !== undefined) o.material.needsUpdate = true; });
     if (this.terrain) this.terrain.castShadow = P.terrainShadow;
-    if (this.pebbleMesh) this.pebbleMesh.count = Math.floor(this.pebbleMesh.userData.total * P.pebbles);
-    if (this.scrubMesh) this.scrubMesh.count = Math.floor(this.scrubMesh.userData.total * P.pebbles);
+    for (const m of this.densityMeshes || []) m.count = Math.floor(m.userData.total * P.pebbles);
     this.resize();
   }
 
@@ -367,12 +387,14 @@ export class Renderer {
   // ------------------------------------------------------------ shared assets
   makeShared() {
     const t = this.tex;
+    this.wind = { value: 0 };
     for (const k of ['map', 'normalMap', 'roughnessMap']) t.sand[k].repeat.set(1, 1);
     this.mat = {
       rock: triplanar(new THREE.MeshStandardMaterial({ map: t.rock.map, normalMap: t.rock.normalMap, roughnessMap: t.rock.roughnessMap, roughness: 1 }), 1 / 230),
       bone: triplanar(new THREE.MeshStandardMaterial({ color: 0xf0e2c8, map: t.rock.map, normalMap: t.rock.normalMap, roughnessMap: t.rock.roughnessMap, roughness: 0.9 }), 1 / 60),
       pebble: triplanar(new THREE.MeshStandardMaterial({ map: t.rock.map, normalMap: t.rock.normalMap, roughness: 0.95, color: 0xb09080 }), 1 / 30),
-      scrub: new THREE.MeshStandardMaterial({ color: 0x5a5a2c, roughness: 0.9, flatShading: true }),
+      scrub: windy(new THREE.MeshStandardMaterial({ color: 0x5a5a2c, roughness: 0.9, flatShading: true }), this.wind, 0.16),
+      grass: windy(new THREE.MeshStandardMaterial({ color: 0x8a7a3c, roughness: 0.95, side: THREE.DoubleSide }), this.wind, 0.22),
       crystal: new THREE.MeshStandardMaterial({ color: 0x9fe6ee, roughness: 0.05, metalness: 0.1, emissive: 0x2aa8c0, emissiveIntensity: 0.6, envMapIntensity: 2.2 }),
       flesh: new THREE.MeshStandardMaterial({ color: 0x4a2a1e, roughness: 0.45, normalMap: t.rock.normalMap, normalScale: new THREE.Vector2(1.5, 1.5) }),
       fleshInner: new THREE.MeshStandardMaterial({ color: 0x4a2a1e, roughness: 0.45, normalMap: t.rock.normalMap, normalScale: new THREE.Vector2(1.5, 1.5), side: THREE.DoubleSide }),
@@ -422,6 +444,19 @@ export class Renderer {
       plume: new THREE.ConeGeometry(0.15, 1, 14, 1, true).rotateZ(Math.PI / 2).translate(-0.5, 0, 0),
       shield: new THREE.SphereGeometry(1.45, 24, 16),
       glowPlane: new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      grassTuft: (() => {
+        // 6 tapered blades leaning outwards; tips higher than 1 sway the most
+        const blades = [];
+        for (let k = 0; k < 6; k++) {
+          const b = new THREE.PlaneGeometry(0.22, 1, 1, 3).translate(0, 0.5, 0);
+          const p = b.attributes.position;
+          for (let i = 0; i < p.count; i++) { const y = p.getY(i); p.setX(i, p.getX(i) * (1 - y * 0.85)); p.setZ(i, y * y * 0.25); }
+          b.rotateY(k * 1.05 + (k % 2) * 0.4);
+          b.scale(1, 0.7 + (k % 3) * 0.2, 1);
+          blades.push(b);
+        }
+        const m = mergeGeometries(blades); m.computeVertexNormals(); return m;
+      })(),
     };
     // box-projected uvs for the hulls so the plating texture lands nicely
     for (const key of ['hull', 'hull1', 'hull2']) {
@@ -556,31 +591,41 @@ export class Renderer {
 
     // terrain heightfield with PBR sand
     const size = world + MARGIN * 2, seg = 256;
-    const geo = new THREE.PlaneGeometry(size, size, seg, seg).rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position, col = new Float32Array(pos.count * 3), uv = geo.attributes.uv;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i) + world / 2, z = pos.getZ(i) + world / 2;
-      const h = this.heightAt(x, z);
-      pos.setXYZ(i, x, h, z);
-      uv.setXY(i, x / 90, z / 90);
-      let fused = 0;
-      for (const p of map.pans) fused = Math.max(fused, 1 - sm(Math.min(1, Math.max(0, (Math.hypot(x - p.x, z - p.y) - p.r) / 90))));
-      const out = Math.min(1, Math.max(0, -x, x - world, -z, z - world) / 600);
-      const crest = Math.min(1, Math.max(0, h / 30));
-      const c = new THREE.Color(0.82 + crest * 0.18, 0.80 + crest * 0.16, 0.78 + crest * 0.14);
-      c.lerp(new THREE.Color(0.25, 0.2, 0.2), fused * 0.85).lerp(new THREE.Color(0.95, 0.7, 0.6), out * 0.4);
-      col.set([c.r, c.g, c.b], i * 3);
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.computeVertexNormals();
+    const terrainGeo = seg => {
+      const geo = new THREE.PlaneGeometry(size, size, seg, seg).rotateX(-Math.PI / 2);
+      const pos = geo.attributes.position, col = new Float32Array(pos.count * 3), uv = geo.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i) + world / 2, z = pos.getZ(i) + world / 2;
+        const h = this.heightAt(x, z);
+        pos.setXYZ(i, x, h, z);
+        uv.setXY(i, x / 90, z / 90);
+        let fused = 0;
+        for (const p of map.pans) fused = Math.max(fused, 1 - sm(Math.min(1, Math.max(0, (Math.hypot(x - p.x, z - p.y) - p.r) / 90))));
+        const out = Math.min(1, Math.max(0, -x, x - world, -z, z - world) / 600);
+        const crest = Math.min(1, Math.max(0, h / 30));
+        const c = new THREE.Color(0.82 + crest * 0.18, 0.80 + crest * 0.16, 0.78 + crest * 0.14);
+        c.lerp(new THREE.Color(0.25, 0.2, 0.2), fused * 0.85).lerp(new THREE.Color(0.95, 0.7, 0.6), out * 0.4);
+        col.set([c.r, c.g, c.b], i * 3);
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const geo = terrainGeo(seg);
     const t = this.tex.sand;
     const terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
       map: t.map, normalMap: t.normalMap, roughnessMap: t.roughnessMap, vertexColors: true,
       normalScale: new THREE.Vector2(0.9, 0.9), roughness: 1, envMapIntensity: 0.4,
     }));
     terrain.receiveShadow = true; terrain.castShadow = this.P.terrainShadow;
+    terrain.layers.set(MAIN_ONLY);
     this.terrain = terrain;
     g.add(terrain);
+    // the glass only ever reflects the dunes near its rim, at a fraction of the resolution:
+    // give the mirror camera its own coarse terrain (1/16 of the triangles)
+    const mirrorTerrain = new THREE.Mesh(terrainGeo(64), terrain.material);
+    mirrorTerrain.layers.set(MIRROR_ONLY);
+    g.add(mirrorTerrain);
 
     // glass pans: ONE planar reflector made of every pan's disc (they share a plane)
     const discs = map.pans.map(p => {
@@ -653,42 +698,80 @@ export class Renderer {
       this.reflector.position.y = 0.6;
       this.scene.add(this.reflector);
       // the mirror camera skips small detail
-      this.reflector.getReflectionCamera(this.camera).layers.disable(DETAIL);
+      const rc = this.reflector.getReflectionCamera(this.camera);
+      rc.layers.disable(DETAIL); rc.layers.disable(MAIN_ONLY); rc.layers.enable(MIRROR_ONLY);
     }
 
     // ---- procedural instancing --------------------------------------------
+    // Every scattered type is split into a 4x4 grid of chunks. Each chunk is its own
+    // InstancedMesh with a tight bounding sphere, so off-screen chunks are culled in the
+    // main, shadow, mirror and sun-depth passes alike.
     const dummy = new THREE.Object3D();
-    const place = (mesh, i, x, y, z, sx, sy, sz, ry, rx = 0, rz = 0) => {
+    const tint = new THREE.Color();
+    const setM = (mesh, i, x, y, z, sx, sy, sz, ry, rx = 0, rz = 0) => {
       dummy.position.set(x, y, z); dummy.rotation.set(rx, ry, rz); dummy.scale.set(sx, sy, sz);
       dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
     };
+    // per-instance tint: small hue/brightness jitter so no two rocks look stamped
+    const jitter = (mesh, i, base, amt = 0.12) => {
+      tint.copy(base).offsetHSL((R() - 0.5) * amt * 0.25, (R() - 0.5) * amt, (R() - 0.5) * amt * 1.4);
+      mesh.setColorAt(i, tint);
+    };
     const nearPan = (x, z, pad) => map.pans.some(p => Math.hypot(x - p.x, z - p.y) < p.r + pad);
     const nearRock = (x, z, pad) => map.obstacles.some(o => Math.hypot(x - o.x, z - o.y) < o.r + pad);
+    const org = -MARGIN, span = world + MARGIN * 2;
+    this.densityMeshes = [];
+    const chunked = (geo, mat, items, put, opts = {}) => {
+      // only heavy types are worth splitting: each chunk costs a draw call per pass
+      const CH = opts.grid || 1, cs = span / CH;
+      const ci = v => Math.max(0, Math.min(CH - 1, Math.floor((v - org) / cs)));
+      const buckets = new Map();
+      for (const it of items) {
+        const k = ci(it.x) + ci(it.z) * CH;
+        if (!buckets.has(k)) buckets.set(k, []);
+        buckets.get(k).push(it);
+      }
+      const out = [];
+      for (const list of buckets.values()) {
+        const m = new THREE.InstancedMesh(geo, mat, list.length);
+        list.forEach((it, i) => put(m, i, it));
+        m.computeBoundingSphere();
+        if (opts.shadow) { m.castShadow = true; m.receiveShadow = true; onLayer1(m); }
+        if (opts.receive) m.receiveShadow = true;
+        if (opts.detail) detail(m);
+        if (opts.density) { m.userData.total = list.length; this.densityMeshes.push(m); }
+        g.add(m);
+        out.push(m);
+      }
+      return out;
+    };
 
     // boulders: 3 noise-displaced variants
-    const rockVariants = [0, 1, 2].map(v => {
-      let ge = new THREE.IcosahedronGeometry(1, 3);
+    const rockGeo = (v, detailLevel) => {
+      let ge = new THREE.IcosahedronGeometry(1, detailLevel);
       ge.deleteAttribute('normal'); ge.deleteAttribute('uv');
       ge = mergeVertices(ge);
       const p = ge.attributes.position;
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-        const n = fbm3(x * 1.3 + v * 10, y * 1.3, z * 1.3, 4);
-        const k = 0.72 + n * 0.6;
+        const k = 0.72 + fbm3(x * 1.3 + v * 10, y * 1.3, z * 1.3, 4) * 0.6;
         p.setXYZ(i, x * k, (y < 0 ? y * 0.45 : y) * k, z * k);
       }
       ge.computeVertexNormals();
       return ge;
-    });
+    };
+    const rockBase = new THREE.Color(1, 1, 1);
     const rocks = map.obstacles.filter(o => o.kind === 'rock');
-    rockVariants.forEach((ge, v) => {
-      const list = rocks.filter((o, i) => i % 3 === v);
-      const m = new THREE.InstancedMesh(ge, this.mat.rock, Math.max(1, list.length));
-      list.forEach((o, i) => place(m, i, o.x, this.heightAt(o.x, o.y) - o.h * 0.15, o.y, o.r * 1.08, o.h, o.r * 1.08, o.rot));
-      m.count = list.length;
-      m.castShadow = m.receiveShadow = true;
-      g.add(onLayer1(m));
-    });
+    for (let v = 0; v < 3; v++) {
+      const list = rocks.filter((o, i) => i % 3 === v).map(o => ({ ...o, z: o.y, tint: R() }));
+      if (!list.length) continue;
+      const put = (m, i, o) => {
+        setM(m, i, o.x, this.heightAt(o.x, o.y) - o.h * 0.15, o.y, o.r * 1.08, o.h, o.r * 1.08, o.rot);
+        tint.copy(rockBase).offsetHSL((o.tint - 0.5) * 0.03, (o.tint - 0.5) * 0.15, (o.tint - 0.5) * 0.18);
+        m.setColorAt(i, tint);
+      };
+      chunked(rockGeo(v, 3), this.mat.rock, list, put, { shadow: true });
+    }
 
     // spires: lathe profile (hoodoo with a cap), strata and noise displacement
     const prof = new THREE.SplineCurve([
@@ -704,8 +787,7 @@ export class Renderer {
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
         const n = fbm3(x * 2.2 + v * 7, y * 5, z * 2.2, 4);
-        const strata = Math.sin(y * 34 + n * 3) * 0.035;
-        const k = 0.85 + n * 0.35 + strata;
+        const k = 0.85 + n * 0.35 + Math.sin(y * 34 + n * 3) * 0.035;
         p.setXYZ(i, x * k, y, z * k);
       }
       ge.computeVertexNormals();
@@ -713,12 +795,11 @@ export class Renderer {
     });
     const spires = map.obstacles.filter(o => o.kind === 'spire');
     spireVariants.forEach((ge, v) => {
-      const list = spires.filter((o, i) => i % 2 === v);
-      const m = new THREE.InstancedMesh(ge, this.mat.rock, Math.max(1, list.length));
-      list.forEach((o, i) => place(m, i, o.x, this.heightAt(o.x, o.y) - 8, o.y, o.r * 1.1, o.h, o.r * 1.1, o.rot));
-      m.count = list.length;
-      m.castShadow = m.receiveShadow = true;
-      g.add(onLayer1(m));
+      const list = spires.filter((o, i) => i % 2 === v).map(o => ({ ...o, z: o.y }));
+      chunked(ge, this.mat.rock, list, (m, i, o) => {
+        setM(m, i, o.x, this.heightAt(o.x, o.y) - 8, o.y, o.r * 1.1, o.h, o.r * 1.1, o.rot);
+        jitter(m, i, rockBase, 0.14);
+      }, { shadow: true });
     });
 
     // fossil rib arches: instanced half-torus ribs plus vertebrae
@@ -727,67 +808,71 @@ export class Renderer {
       const dir = new THREE.Vector2(Math.cos(a.rot), Math.sin(a.rot));
       for (let i = 0; i < a.ribs; i++) {
         const tt = i / (a.ribs - 1) - 0.5;
-        const x = a.x + dir.x * tt * a.len, z = a.y + dir.y * tt * a.len;
-        const s = a.span * (1 - tt * tt * 1.4) * 0.5;
-        ribList.push({ x, z, s, rot: a.rot, lean: tt * 0.5 });
+        ribList.push({ x: a.x + dir.x * tt * a.len, z: a.y + dir.y * tt * a.len, s: a.span * (1 - tt * tt * 1.4) * 0.5, rot: a.rot, lean: tt * 0.5 });
       }
       for (let i = 0; i < a.ribs * 3; i++) {
         const tt = i / (a.ribs * 3 - 1) - 0.5;
-        vertList.push({ x: a.x + dir.x * tt * a.len * 1.15, z: a.y + dir.y * tt * a.len * 1.15, s: 12 * (1 - tt * tt * 1.5) });
+        vertList.push({ x: a.x + dir.x * tt * a.len * 1.15, z: a.y + dir.y * tt * a.len * 1.15, s: 12 * (1 - tt * tt * 1.5), ry: R() * 6 });
       }
     }
-    if (ribList.length) {
-      const ribGeo = new THREE.TorusGeometry(1, 0.055, 10, 48, Math.PI);
-      const m = new THREE.InstancedMesh(ribGeo, this.mat.bone, ribList.length);
-      ribList.forEach((r, i) => place(m, i, r.x, this.heightAt(r.x, r.z) - r.s * 0.08, r.z, r.s, r.s * 1.25, r.s, -r.rot + Math.PI / 2, r.lean, 0));
-      m.castShadow = m.receiveShadow = true;
-      g.add(onLayer1(m));
-      const vm = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), this.mat.bone, vertList.length);
-      vertList.forEach((v, i) => place(vm, i, v.x, this.heightAt(v.x, v.z) + v.s * 0.2, v.z, v.s, v.s * 0.7, v.s * 1.2, R() * 6));
-      g.add(vm);
-    }
+    const boneBase = new THREE.Color(1, 1, 1);
+    chunked(new THREE.TorusGeometry(1, 0.055, 10, 48, Math.PI), this.mat.bone, ribList, (m, i, r) => {
+      setM(m, i, r.x, this.heightAt(r.x, r.z) - r.s * 0.08, r.z, r.s, r.s * 1.25, r.s, -r.rot + Math.PI / 2, r.lean, 0);
+      jitter(m, i, boneBase, 0.1);
+    }, { shadow: true });
+    chunked(new THREE.IcosahedronGeometry(1, 1), this.mat.bone, vertList, (m, i, v) => {
+      setM(m, i, v.x, this.heightAt(v.x, v.z) + v.s * 0.2, v.z, v.s, v.s * 0.7, v.s * 1.2, v.ry);
+      jitter(m, i, boneBase, 0.1);
+    }, { receive: true });
 
-    // crystal clusters around each pan rim
+    // crystal clusters around each pan rim, each crystal a slightly different cyan
     const crystals = [];
     for (const p of map.pans) {
       const n = Math.floor(p.r * 0.3);
       for (let i = 0; i < n; i++) {
         const a = R() * Math.PI * 2, d = p.r + 4 + R() * 26;
-        crystals.push({ x: p.x + Math.cos(a) * d, z: p.y + Math.sin(a) * d, a, s: 3 + R() * 9 });
+        crystals.push({ x: p.x + Math.cos(a) * d, z: p.y + Math.sin(a) * d, a, s: 3 + R() * 9, ry: R() * 6, t: R() });
       }
     }
-    const cm = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1, 0).scale(0.35, 1.6, 0.35), this.mat.crystal, Math.max(1, crystals.length));
-    crystals.forEach((c, i) => place(cm, i, c.x, this.heightAt(c.x, c.z), c.z, c.s, c.s, c.s, R() * 6, Math.sin(c.a) * 0.5, -Math.cos(c.a) * 0.5));
-    cm.count = crystals.length;
-    g.add(detail(cm));
+    const crystalBase = new THREE.Color(1, 1, 1);
+    chunked(new THREE.OctahedronGeometry(1, 0).scale(0.35, 1.6, 0.35), this.mat.crystal, crystals, (m, i, c) => {
+      setM(m, i, c.x, this.heightAt(c.x, c.z), c.z, c.s, c.s, c.s, c.ry, Math.sin(c.a) * 0.5, -Math.cos(c.a) * 0.5);
+      tint.copy(crystalBase).offsetHSL((c.t - 0.5) * 0.12, 0, (c.t - 0.5) * 0.2);
+      m.setColorAt(i, tint);
+    }, { detail: true });
 
     // thousands of pebbles and scrub, scattered procedurally
-    const pebbles = [], scrubs = [];
+    const pebbles = [], scrubs = [], grass = [];
     const area = world + 600;
     for (let i = 0; i < 4200; i++) {
       const x = R() * area - 300, z = R() * area - 300;
       if (nearPan(x, z, 30) || nearRock(x, z, 6)) continue;
-      const cluster = vnoise(x * 0.006, z * 0.006);
-      if (R() > cluster * 1.4) continue;
-      pebbles.push({ x, z, s: 1.5 + R() * R() * 7 });
+      if (R() > vnoise(x * 0.006, z * 0.006) * 1.4) continue;
+      pebbles.push({ x, z, s: 1.5 + R() * R() * 7, ry: R() * 6 });
     }
     for (let i = 0; i < 900; i++) {
       const x = R() * area - 300, z = R() * area - 300;
       if (nearPan(x, z, 60) || nearRock(x, z, 20)) continue;
-      scrubs.push({ x, z, s: 6 + R() * 10 });
+      scrubs.push({ x, z, s: 6 + R() * 10, ry: R() * 6 });
     }
-    // pebbles use a low-poly rock (80 triangles) since there are thousands of them
-    const pebbleGeo = new THREE.IcosahedronGeometry(1, 1);
+    // dry grass only grows along dune crests, where the wind leaves seeds
+    for (let i = 0; i < 9000 && grass.length < 1100; i++) {
+      const x = R() * area - 300, z = R() * area - 300;
+      const h = this.heightAt(x, z);
+      if (h < 22 || x < -100 || z < -100 || x > world + 100 || z > world + 100) continue;
+      if (nearPan(x, z, 80) || nearRock(x, z, 14)) continue;
+      grass.push({ x, z, s: 12 + R() * 12, ry: R() * 6, h });
+    }
+    // pebbles are tiny and number in the thousands: a displaced 20-triangle rock is plenty
+    const pebbleGeo = new THREE.IcosahedronGeometry(1, 0);
     { const p = pebbleGeo.attributes.position;
       for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = 0.75 + fbm3(x * 2, y * 2, z * 2, 2) * 0.5; p.setXYZ(i, x * k, y * k, z * k); }
       pebbleGeo.computeVertexNormals(); }
-    const pm = new THREE.InstancedMesh(pebbleGeo, this.mat.pebble, Math.max(1, pebbles.length));
-    pebbles.forEach((p, i) => place(pm, i, p.x, this.heightAt(p.x, p.z) - p.s * 0.2, p.z, p.s, p.s * 0.6, p.s, R() * 6));
-    pm.count = pebbles.length;
-    pm.userData.total = pebbles.length;
-    pm.receiveShadow = true;
-    this.pebbleMesh = pm;
-    g.add(detail(pm));
+    const pebbleBase = new THREE.Color(1, 1, 1);
+    chunked(pebbleGeo, this.mat.pebble, pebbles, (m, i, p) => {
+      setM(m, i, p.x, this.heightAt(p.x, p.z) - p.s * 0.2, p.z, p.s, p.s * 0.6, p.s, p.ry);
+      jitter(m, i, pebbleBase, 0.25);
+    }, { detail: true, receive: true, density: true, grid: 2 });
     const twig = new THREE.ConeGeometry(0.08, 1, 4).translate(0, 0.5, 0);
     const parts = [];
     for (let k = 0; k < 7; k++) {
@@ -795,12 +880,14 @@ export class Renderer {
       c.rotateZ(0.35 + (k % 3) * 0.2); c.rotateY(k * 0.9); c.scale(1, 0.7 + (k % 2) * 0.5, 1);
       parts.push(c);
     }
-    const sm2 = new THREE.InstancedMesh(mergeGeometries(parts), this.mat.scrub, Math.max(1, scrubs.length));
-    scrubs.forEach((s, i) => place(sm2, i, s.x, this.heightAt(s.x, s.z) - 1, s.z, s.s, s.s, s.s, R() * 6));
-    sm2.count = scrubs.length;
-    sm2.userData.total = scrubs.length;
-    this.scrubMesh = sm2;
-    g.add(detail(sm2));
+    chunked(mergeGeometries(parts), this.mat.scrub, scrubs, (m, i, s) => {
+      setM(m, i, s.x, this.heightAt(s.x, s.z) - 1, s.z, s.s, s.s, s.s, s.ry);
+      jitter(m, i, pebbleBase, 0.2);
+    }, { detail: true, density: true });
+    chunked(this.geo.grassTuft, this.mat.grass, grass, (m, i, t) => {
+      setM(m, i, t.x, t.h - 0.5, t.z, t.s, t.s * (0.8 + R() * 0.6), t.s, t.ry);
+      jitter(m, i, pebbleBase, 0.3);
+    }, { detail: true, density: true, grid: 2 });
 
     this.setQuality(this.quality);
   }
@@ -877,6 +964,7 @@ export class Renderer {
   render(dt, ctx) {
     this.time += dt;
     this.frameNo++;
+    this.wind.value = this.time;
     if (!this.map) { this.renderIdle(dt); return; }
     const { players = [], shards, state, myId, roster } = ctx;
     const T = this.time;
