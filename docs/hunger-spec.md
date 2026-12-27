@@ -38,7 +38,8 @@ Constants (put them in `C` in game.js):
 | FLARE_RADIUS / FLARE_BLIND | 260 / 3 | units, seconds burrowers within radius are blinded |
 | THUMPERS | 2 | per skimmer per round (only when settings.sabotage) |
 | THUMPER_TIME | 6 | s a thumper keeps pounding |
-| ERUPT_WINDUP | 0.44 | s, burrower stunned in place; skimmers see the crack |
+| K.ERUPT_WINDUP | 10/30 | seconds for human hunters, including the activation tick |
+| BOT_WINDUP | 0.44 | seconds for bot hunters |
 | ERUPT_RADIUS | 92 | units, catches unprotected skimmers off glass |
 | ERUPT_MISS_STUN | 1.6 | s stuck above ground after a miss (0.5 after a hit) |
 | ERUPT_CD | 2.2 | s between eruptions |
@@ -90,6 +91,14 @@ render loop advance a single 30 Hz accumulator with monotonic elapsed time.
 A local fractional preview between ticks never consumes ability presses or
 changes the replay buffer.
 
+A ready hunter sends Erupt immediately. If a movement tick is not yet due, the
+client sends the next tick early and waits for the accumulator to catch up.
+The server processes the strike with the oldest queued movement while keeping
+movement acknowledgements in sequence. Extra movement steps cannot advance the
+windup or change its location. The client predicts the closing ring and sound.
+Only a server event confirms an eruption, an interruption or a hit. The public
+warning includes the windup duration in seconds for both graphics modes.
+
 ## Visibility: two shared views per tick
 The server builds TWO shared JSON strings per tick and sends each client the one for its role,
 plus its private `me`:
@@ -123,7 +132,7 @@ rows instead. Hunters receive
 `tr` entries with a nearby skimmer's id, approximate position and strength.
 
 Events `ev` (array on the state message, same for both views unless noted):
-- `{k:'warn', id, x, y}` eruption windup started (show crack)
+- `{k:'warn', id, x, y, duration}` eruption windup started (show crack)
 - `{k:'erupt', id, x, y, a, hit}` starts the jumping worm animation along heading `a`. Only the strike at (x, y) deals damage.
 - `{k:'blink', id, x, y, tx, ty}` teleport origin and landing point for skimmers only. Remote clients snap to the new position.
 - `{k:'block', id, by}` shield blocked an eruption by the named hunter

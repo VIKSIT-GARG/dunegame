@@ -116,3 +116,51 @@ test('teleport prediction replays once per press and never blends a short jump a
   n.onState({ k: 5, p: [[2, 590, 500, 0, 0, 0, 0]], ev: [{ k: 'blink', id: 2 }] }, 5 * dt);
   assert.equal(n.view(4.5 * dt + 0.1).find(p => p.id === 2).x, 590);
 });
+
+test('erupt sends between ticks, predicts the rise once and repays the borrowed tick', async () => {
+  const n = await client();
+  const worm = { ...me, role: 1, ecd: 0 };
+  n.onState({ k: 1, ph: 'hunt', me: worm }, 0);
+  const input = { a: 0, erupt: true };
+  const [strike] = n.update(0, input);
+  assert.ok(strike.e && strike.pe);
+  assert.equal(input.erupt, false);
+  assert.equal(n.eruptReady, false);
+  assert.equal(n.view(0, input)[0].flags & 12, 12);
+  assert.equal(n.update(dt, input).length, 0);
+  n.onState({ k: 2, ph: 'hunt', me: worm }, dt);
+  assert.equal(n.eruptReady, false);
+  assert.ok(n.windup(dt) > 0);
+  n.onState({ k: 3, ph: 'hunt', me: { ...worm, ack: 1, windup: 0.3, stun: 0.3 } }, dt * 2);
+  assert.ok(n.windup(dt * 2) < 0.3);
+  n.onState({ k: 4, ph: 'hunt', me: { ...worm, ack: 1, ecd: 2.2, blind: 3 } }, dt * 3);
+  assert.equal(n.windup(dt * 3), 0);
+  assert.equal(n.view(dt * 3, input)[0].flags & 8, 0);
+  for (let i = 2; i <= 30; i++) n.update(i * dt, input);
+  assert.equal(n.seq, 30);
+});
+
+test('rejected windup clears on acknowledgement, without a false hit', async () => {
+  const n = await client();
+  const worm = { ...me, role: 1, ecd: 0 };
+  n.onState({ k: 1, ph: 'hunt', me: worm }, 0);
+  n.update(dt / 2, { a: 0, erupt: true });
+  n.onState({ k: 2, ph: 'hunt', me: { ...worm, ack: 1 } }, dt);
+  assert.equal(n.windup(dt), 0);
+  assert.equal(n.eruptReady, true);
+});
+
+test('late impact confirmation cannot drag the hunter past the advertised strike', async () => {
+  const n = await client();
+  const worm = { ...me, role: 1, ecd: 0 };
+  n.onState({ k: 1, ph: 'hunt', me: worm }, 0);
+  const input = { a: 0, erupt: true };
+  n.update(dt / 2, input);
+  for (let i = 1; i <= 16; i++) n.update(i * dt, input);
+  assert.equal(n.pred.x, worm.x);
+  n.onState({ k: 2, ph: 'hunt', me: { ...worm, ack: 1, windup: 0.1, stun: 0.1 } }, 16 * dt);
+  assert.equal(n.pred.x, worm.x);
+  assert.ok(n.windup(16 * dt) > 0);
+  n.onState({ k: 3, ph: 'hunt', me: { ...worm, ack: 16, windup: 0, ecd: 2.2, stun: 1.6 } }, 17 * dt);
+  assert.equal(n.windup(17 * dt), 0);
+});

@@ -138,7 +138,7 @@ export class LiteRenderer {
       y: innerHeight / 2 + (y - this.y) * this.scale * this.verticalScale };
   }
 
-  warn(x, y) { this.effects.push({ x, y, t: clock(), life: 0.44, warn: true }); }
+  warn(x, y, duration = globalThis.SSSim.K.ERUPT_WINDUP) { this.effects.push({ x, y, t: clock(), life: duration, warn: true }); }
   interrupt(x, y) {
     this.effects = this.effects.filter(e => !e.warn || Math.hypot(e.x - x, e.y - y) >= 2);
   }

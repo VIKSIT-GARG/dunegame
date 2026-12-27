@@ -251,7 +251,7 @@ export const GROUND_SCALE_Y = CAM_OFFSET.y / CAM_OFFSET.length();
 const SKIM_R = 18;            // skimmers are one fixed size now
 const WORM_R = 46;            // burrower body radius (visual)
 const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
-const WINDUP = 0.44;          // must match C.ERUPT_WINDUP on the server
+const WINDUP = globalThis.SSSim.K.ERUPT_WINDUP;
 
 // Shader chunk: world-space triplanar texturing for instanced rocks (no UV seams)
 function triplanar(material, scale) {
@@ -1574,10 +1574,10 @@ export class Renderer {
   groundY(x, z) { return this.onGlass(x, z) ? 0.6 : this.heightAt(x, z); }
 
   // ---- one-shot event effects (called by main.js on server events)
-  warn(x, y) {
+  warn(x, y, duration = WINDUP) {
     let c = this.cracks.find(o => !o.on);
     if (!c) { c = { disc: this.takeDisc(), on: false }; this.cracks.push(c); }
-    c.on = true; c.x = x; c.z = y; c.t = 0;
+    c.on = true; c.x = x; c.z = y; c.t = 0; c.duration = duration;
     this.placeDisc(c.disc, x, y);
     c.disc.visible = true;
   }
@@ -1598,7 +1598,7 @@ export class Renderer {
     this.addGlow(x, y, 50, 4, 1.4, 0.4, 1.4, 1.1);
     this.addRipple(x, y, 1, 340, 2.2);                 // the shockwave, felt in the blind view
     if (this.blindV > 0.05) this.pillarPing(x, y, 1);
-    for (const c of this.cracks) if (c.on && (c.x - x) ** 2 + (c.z - y) ** 2 < 120 * 120) c.t = Math.max(c.t, WINDUP + 0.1);
+    for (const c of this.cracks) if (c.on && (c.x - x) ** 2 + (c.z - y) ** 2 < 120 * 120) c.t = Math.max(c.t, c.duration + 0.1);
     this.ca = Math.max(this.ca, 0.6);
   }
 
@@ -2258,10 +2258,10 @@ export class Renderer {
     for (const c of this.cracks) {
       if (!c.on) continue;
       c.t += dt;
-      if (c.t > WINDUP + 0.3) { c.on = false; c.disc.visible = false; continue; }
+      if (c.t > c.duration + 0.3) { c.on = false; c.disc.visible = false; continue; }
       const u = c.disc.material.uniforms;
-      u.uMode.value = 1; u.uProgress.value = Math.min(1, c.t / WINDUP); u.uTime.value = this.time;
-      u.uFade.value = c.t > WINDUP ? Math.max(0, 1 - (c.t - WINDUP) / 0.3) : 1;
+      u.uMode.value = 1; u.uProgress.value = Math.min(1, c.t / c.duration); u.uTime.value = this.time;
+      u.uFade.value = c.t > c.duration ? Math.max(0, 1 - (c.t - c.duration) / 0.3) : 1;
     }
   }
 

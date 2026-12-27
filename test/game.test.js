@@ -683,3 +683,40 @@ test('a horizontal teleport along the bottom edge is not blocked by floating-poi
   assert.strictEqual(p.x, 600 - K.BLINK_RANGE);
   assert.strictEqual(p.y, K.WORLD);
 });
+
+T('a human strike starts ahead of stale steering and stays on its warning through catch-up', () => {
+  const room = quietRoom();
+  addHumans(room, 3);
+  startHunt(room);
+  const h = burrowers(room)[0];
+  place(h, 1500, 1500);
+  for (let s = 1; s <= 20; s++) room.queueInput(h.id, { s, a: 0, e: s === 20 });
+  room.step(DT);
+  const warn = room.events.find(e => e.k === 'warn');
+  assert.strictEqual(warn.duration, K.ERUPT_WINDUP);
+  assert.strictEqual(h.ack, 2);
+  for (let tick = 2; tick <= 9; tick++) {
+    room.step(DT);
+    assert.ok(h.windT > 0 && h.stun > 0);
+    assert.deepStrictEqual([h.x, h.y], [warn.x, warn.y]);
+  }
+  room.step(DT);
+  const strikes = room.events.filter(e => e.k === 'erupt');
+  assert.strictEqual(strikes.length, 1);
+  assert.deepStrictEqual([strikes[0].x, strikes[0].y], [warn.x, warn.y]);
+  assert.ok(!h.queue.some(q => q.e));
+  assert.ok(h.ecd > 0);
+  room.tryErupt(h);
+  assert.strictEqual(h.windT, 0);
+});
+
+T('bot hunters retain the longer warning', () => {
+  const room = quietRoom();
+  addHumans(room, 3);
+  startHunt(room);
+  const h = burrowers(room)[0];
+  h.isBot = true;
+  room.tryErupt(h);
+  assert.strictEqual(h.windT, 0.44);
+  assert.strictEqual(room.events.find(e => e.k === 'warn').duration, h.windT);
+});

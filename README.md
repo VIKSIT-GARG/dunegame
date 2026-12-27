@@ -67,7 +67,7 @@ Follow the gold rings in order. Each of the nine gates restores 35 fuel and rese
 
 ### As the Hunger
 
-Follow noise ripples and close-range tremors. Click or press Space to erupt just ahead of a moving target. A skimmer caught off glass without a shield joins your pack. A miss leaves you exposed. In the last minute you swim faster.
+Follow noise ripples and close-range tremors. Click, press Space or E, tap Erupt, or touch the sand with two fingers. Aim just ahead of a moving target. **Rising** appears on press and locks your position for about a third of a second. The server decides the hit. Watch for **Stuck** after surfacing and a countdown until the next attack. A skimmer caught off glass without a shield joins your pack. A miss leaves you exposed. In the last minute you swim faster.
 
 Hold **Tab** for scores. You earn 1 point per 10 seconds you survive, 3 per eat, 8 for surviving the round, and 3 as a burrower if the pack eats everyone. The top eater wears the crown next round, and the first skimmer eaten starts the next round as the Hunger.
 

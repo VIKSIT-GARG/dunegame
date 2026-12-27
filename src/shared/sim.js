@@ -13,6 +13,7 @@
   const K = {
     WORLD: 2600,
     TICK_RATE: 30,
+    ERUPT_WINDUP: 10 / 30,
     // skimmer
     SKIM_RADIUS: 18,
     SKIM_SPEED: 215,
