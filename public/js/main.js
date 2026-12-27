@@ -843,7 +843,7 @@ function pressDash(e) {
     dashUntil = 0;
   } else {
     input.dash = true;
-    dashUntil = charges > 0 ? now + 360 : 0;
+    dashUntil = charges > 0 ? now + 440 : 0;
   }
   updateBlinks(charges);
 }
