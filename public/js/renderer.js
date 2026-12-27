@@ -261,7 +261,12 @@ export class Renderer {
   makePipeline() {
     const r = this.renderer;
     this.sceneRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(1, 1) });
-    this.volRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+    this.volRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });       // this frame's raw march
+    // temporal history, ping-ponged: the resolved result of frame N is the history of frame N+1
+    this.volHist = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+    this.volCur = 0;
+    this.prevVP = new THREE.Matrix4();
+    this.volFresh = true;
 
     this.volMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -270,6 +275,10 @@ export class Renderer {
         uCam: { value: new THREE.Vector3() }, uSun: { value: SUN_DIR }, uSunCol: { value: new THREE.Color(1.0, 0.62, 0.36).multiplyScalar(15) },
         uAmb: { value: new THREE.Color(0.07, 0.08, 0.12) }, uDensity: { value: 0.0005 }, uFall: { value: 1 / 120 },
         uTime: { value: 0 }, uMax: { value: 3200 }, uStorm: { value: 0 }, uSteps: { value: 40 },
+        uFrame: { value: 0 }, uWindDir: { value: new THREE.Vector2(0.82, 0.57) },
+        uCenter: { value: new THREE.Vector2() }, uStormR: { value: 1e6 }, uStormOn: { value: 0 },
+        uGlow: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
+        uGlowCol: { value: Array.from({ length: 4 }, () => new THREE.Color()) },
       },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: `
@@ -277,7 +286,10 @@ export class Renderer {
         uniform sampler2D tDepth, tLight;
         uniform mat4 uProjInv, uViewInv, uLightVP;
         uniform vec3 uCam, uSun, uSunCol, uAmb;
-        uniform float uDensity, uFall, uTime, uMax, uStorm, uSteps;
+        uniform float uDensity, uFall, uTime, uMax, uStorm, uSteps, uFrame, uStormR, uStormOn;
+        uniform vec2 uWindDir, uCenter;
+        uniform vec4 uGlow[4];
+        uniform vec3 uGlowCol[4];
         float h3(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         float n3(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f*f*(3.0-2.0*f);
           return mix(mix(mix(h3(i), h3(i+vec3(1,0,0)), f.x), mix(h3(i+vec3(0,1,0)), h3(i+vec3(1,1,0)), f.x), f.y),
@@ -289,7 +301,8 @@ export class Renderer {
           vec3 wp = (uViewInv * v).xyz;
           vec3 rd = wp - uCam; float L = length(rd); rd /= L; L = min(L, uMax);
           float stepL = L / uSteps;
-          float j = ign(gl_FragCoord.xy + mod(uTime * 61.0, 64.0));
+          // a new jitter offset every frame (golden-ratio sequence); the temporal pass averages them
+          float j = fract(ign(gl_FragCoord.xy) + uFrame * 0.61803398875);
           float mu = dot(rd, uSun); const float g = 0.62;
           float phase = (1.0 - g*g) / (12.566 * pow(1.0 + g*g - 2.0*g*mu, 1.5));
           vec3 stormTint = mix(vec3(1.0), vec3(1.4, 0.75, 0.45), uStorm);
@@ -298,13 +311,28 @@ export class Renderer {
             if (float(i) >= uSteps) break;
             vec3 p = uCam + rd * (float(i) + j) * stepL;
             float dens = uDensity * (1.0 + uStorm * 2.5) * exp(-max(p.y, 0.0) * uFall);
-            dens *= 0.45 + 1.1 * n3(p * vec3(0.0035, 0.008, 0.0035) + vec3(uTime * 0.06, 0.0, uTime * 0.04));
+            // dust carried by the wind: two noise octaves scrolling downwind plus slow gust fronts
+            vec2 wt = uWindDir * uTime;
+            float nA = n3(p * vec3(0.0035, 0.008, 0.0035) - vec3(wt.x * 0.09, 0.0, wt.y * 0.09));
+            float nB = n3(p * vec3(0.011, 0.02, 0.011) - vec3(wt.x * 0.35, uTime * 0.05, wt.y * 0.35));
+            float front = smoothstep(0.55, 1.0, sin(dot(p.xz, uWindDir) * 0.0016 - uTime * 0.45) * 0.5 + 0.5);
+            dens *= (0.35 + 1.0 * nA + 0.45 * nB) * (1.0 + front * 1.3);
+            // the storm wall: a thick, reddish band of dust at the storm radius
+            float wall = uStormOn * exp(-abs(length(p.xz - uCenter) - uStormR) / 220.0) * exp(-max(p.y, 0.0) / 380.0);
+            dens *= 1.0 + wall * 5.0;
             vec4 lp = uLightVP * vec4(p, 1.0);
             vec3 lc = lp.xyz / lp.w * 0.5 + 0.5;
             float lit = 1.0;
             if (lc.x > 0.0 && lc.x < 1.0 && lc.y > 0.0 && lc.y < 1.0 && lc.z < 1.0) lit = step(lc.z - 0.0015, texture2D(tLight, lc.xy).r);
             float a = dens * stepL;
-            S += T * a * (uSunCol * lit * phase + uAmb) * stormTint;
+            vec3 glow = vec3(0.0);
+            for (int k = 0; k < 4; k++) {        // relic and burrower throats light the dust around them
+              vec4 gl = uGlow[k];
+              if (gl.w <= 0.0) continue;
+              vec3 dg = p - gl.xyz;
+              glow += uGlowCol[k] * gl.w / (1.0 + dot(dg, dg) / 9000.0);
+            }
+            S += T * a * ((uSunCol * lit * phase + uAmb) * mix(stormTint, vec3(1.5, 0.62, 0.32), wall * 0.7) + glow);
             T *= exp(-a);
           }
           gl_FragColor = vec4(S, T);
@@ -312,22 +340,71 @@ export class Renderer {
       depthTest: false, depthWrite: false,
     });
     this.volQuad = new FullScreenQuad(this.volMat);
+    // temporal resolve: reproject last frame's result, clamp it to this frame's neighbourhood
+    // (so moving shafts don't smear), then blend 85% history
+    this.volResolve = new THREE.ShaderMaterial({
+      uniforms: { tCur: { value: null }, tHist: { value: null }, tDepth: { value: this.sceneRT.depthTexture },
+        uProjInv: { value: new THREE.Matrix4() }, uViewInv: { value: new THREE.Matrix4() }, uPrevVP: { value: new THREE.Matrix4() },
+        uTexel: { value: new THREE.Vector2() }, uFresh: { value: 1 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `varying vec2 vUv; uniform sampler2D tCur, tHist, tDepth;
+        uniform mat4 uProjInv, uViewInv, uPrevVP; uniform vec2 uTexel; uniform float uFresh;
+        void main(){
+          vec4 c = texture2D(tCur, vUv);
+          vec4 mn = c, mx = c;
+          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            vec4 n = texture2D(tCur, vUv + vec2(float(x), float(y)) * uTexel);
+            mn = min(mn, n); mx = max(mx, n);
+          }
+          float d = texture2D(tDepth, vUv).r;
+          vec4 v = uProjInv * vec4(vUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); v /= v.w;
+          vec4 wp = uViewInv * v;
+          vec4 pp = uPrevVP * vec4(wp.xyz, 1.0);
+          vec2 puv = pp.xy / pp.w * 0.5 + 0.5;
+          float valid = (puv.x > 0.0 && puv.x < 1.0 && puv.y > 0.0 && puv.y < 1.0 && uFresh < 0.5) ? 1.0 : 0.0;
+          vec4 h = clamp(texture2D(tHist, puv), mn, mx);
+          gl_FragColor = mix(c, h, 0.85 * valid);
+        }`,
+      depthTest: false, depthWrite: false,
+    });
+    this.volResolveQuad = new FullScreenQuad(this.volResolve);
 
     this.composer = new EffectComposer(r);
     this.compositePass = new ShaderPass({
-      uniforms: { tScene: { value: null }, tVol: { value: null }, uVolOn: { value: 1 }, uFogOn: { value: 0 } },
+      uniforms: { tScene: { value: null }, tVol: { value: null }, tDepth: { value: null }, uVolOn: { value: 1 }, uFogOn: { value: 0 },
+        uVolSize: { value: new THREE.Vector2(1, 1) }, uNear: { value: 1 }, uFar: { value: 10000 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vUv; uniform sampler2D tScene, tVol; uniform float uVolOn, uFogOn;
+      fragmentShader: `varying vec2 vUv; uniform sampler2D tScene, tVol, tDepth; uniform float uVolOn, uFogOn, uNear, uFar;
+        uniform vec2 uVolSize;
+        float lin(float d){ float z = d * 2.0 - 1.0; return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear)); }
+        // depth-aware upsample: of the 4 low-res texels around this pixel, trust the ones whose
+        // depth matches ours, so light shafts stop at silhouettes instead of haloing past them
+        vec4 volUp() {
+          vec2 st = vUv * uVolSize - 0.5;
+          vec2 i0 = floor(st), f = st - i0;
+          float dc = lin(texture2D(tDepth, vUv).r);
+          vec4 acc = vec4(0.0); float wsum = 0.0;
+          for (int k = 0; k < 4; k++) {
+            vec2 o = vec2(float(k - (k / 2) * 2), float(k / 2));
+            vec2 uv = (i0 + o + 0.5) / uVolSize;
+            float bw = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y);
+            float dz = abs(lin(texture2D(tDepth, uv).r) - dc) / max(dc, 1.0);
+            float w = bw * (1.0 / (1e-3 + dz * 40.0)) + 1e-5;
+            acc += texture2D(tVol, uv) * w; wsum += w;
+          }
+          return acc / wsum;
+        }
         void main(){ vec4 s = texture2D(tScene, vUv);
           vec3 c = s.rgb;
-          if (uVolOn > 0.5) { vec4 v = texture2D(tVol, vUv); c = s.rgb * v.a + v.rgb; }
+          if (uVolOn > 0.5) { vec4 v = volUp(); c = s.rgb * v.a + v.rgb; }
           else if (uFogOn > 0.5) { float f = smoothstep(0.2, 1.0, 1.0 - vUv.y) * 0.0 + (1.0 - vUv.y) * 0.12 + 0.05;
             c = mix(c, vec3(0.9, 0.55, 0.32), f * 0.55); }
           gl_FragColor = vec4(c, 1.0); }`,
     }, 'none');
     // ShaderPass clones its uniforms (render-target textures can't be cloned), so assign after
     this.compositePass.uniforms.tScene.value = this.sceneRT.texture;
-    this.compositePass.uniforms.tVol.value = this.volRT.texture;
+    this.compositePass.uniforms.tVol.value = this.volHist[0].texture;
+    this.compositePass.uniforms.tDepth.value = this.sceneRT.depthTexture;
     this.bloomPass = new DualBloomPass({ strength: 0.55, threshold: 1.05, knee: 0.7, levels: 6, dirt: makeLensDirt(256), dirtAmount: 0 });
     this.gradePass = new ShaderPass({
       uniforms: {
@@ -442,7 +519,12 @@ export class Renderer {
     const W = Math.floor(w * pr), H = Math.floor(h * pr);
     this.sceneRT.setSize(W, H);
     const vs = this.P.volScale || 0.25;
-    this.volRT.setSize(Math.max(1, Math.floor(W * vs)), Math.max(1, Math.floor(H * vs)));
+    const vw = Math.max(1, Math.floor(W * vs)), vh = Math.max(1, Math.floor(H * vs));
+    this.volRT.setSize(vw, vh);
+    for (const t of this.volHist) t.setSize(vw, vh);
+    this.compositePass.uniforms.uVolSize.value.set(vw, vh);
+    this.volResolve.uniforms.uTexel.value.set(1 / vw, 1 / vh);
+    this.volFresh = true;
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
     this.bloomPass.setSize(Math.floor(W), Math.floor(H));
@@ -1368,7 +1450,19 @@ export class Renderer {
     this.flash *= Math.exp(-dt * 4);
     gu.uFlash.value = this.flash;
     gu.uTime.value = T;
-    this.volMat.uniforms.uStorm.value = gu.uStorm.value;
+    const vu = this.volMat.uniforms;
+    vu.uStorm.value = gu.uStorm.value;
+    vu.uCenter.value.set(this.W / 2, this.W / 2);
+    vu.uStormOn.value += ((storming ? 1 : 0) - vu.uStormOn.value) * k * 0.5;
+    if (state) vu.uStormR.value = state.st;
+    // glowing things light the dust: the relic (gold) and erupting burrower throats (orange)
+    let gi = 0;
+    if (this.relic.visible) { vu.uGlow.value[gi].set(this.relic.position.x, this.relic.position.y, this.relic.position.z, 0.9); vu.uGlowCol.value[gi++].setRGB(3, 2, 0.6); }
+    for (const fx of this.burrowerFx) {
+      if (gi >= 4) break;
+      if (fx.worm.visible && fx.lastState === 'erupt') { vu.uGlow.value[gi].set(fx.worm.position.x, this.heightAt(fx.worm.position.x, fx.worm.position.z) + 40, fx.worm.position.z, 1.2); vu.uGlowCol.value[gi++].setRGB(4, 1.4, 0.4); }
+    }
+    for (; gi < 4; gi++) vu.uGlow.value[gi].w = 0;
     this.renderFrame(dt);
   }
 
@@ -1675,8 +1769,24 @@ export class Renderer {
     u.uLightVP.value.multiplyMatrices(this.lightCam.projectionMatrix, this.lightCam.matrixWorldInverse);
     u.uCam.value.copy(this.camera.position);
     u.uTime.value = this.time;
+    u.uFrame.value = this.frameNo % 4096;
     r.setRenderTarget(this.volRT);
     this.volQuad.render(r);
+    // temporal resolve into the next history buffer
+    const ru = this.volResolve.uniforms, prev = this.volHist[this.volCur], next = this.volHist[1 - this.volCur];
+    ru.tCur.value = this.volRT.texture; ru.tHist.value = prev.texture;
+    ru.uProjInv.value.copy(this.camera.projectionMatrixInverse);
+    ru.uViewInv.value.copy(this.camera.matrixWorld);
+    ru.uPrevVP.value.copy(this.prevVP);
+    ru.uFresh.value = this.volFresh ? 1 : 0;
+    r.setRenderTarget(next);
+    this.volResolveQuad.render(r);
+    this.volCur = 1 - this.volCur;
+    this.compositePass.uniforms.tVol.value = next.texture;
+    this.prevVP.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.volFresh = false;
+    const cu = this.compositePass.uniforms;
+    cu.uNear.value = this.camera.near; cu.uFar.value = this.camera.far;
     }
     r.setRenderTarget(null);
     // 4. composite -> bloom -> grade -> FXAA
