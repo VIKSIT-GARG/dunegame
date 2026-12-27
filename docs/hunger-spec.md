@@ -1,0 +1,150 @@
+# The Hunger: build spec (contract between server and client)
+
+Sandskimmers becomes **The Hunger**: a desert hide-and-hunt. One player starts as a blind
+burrower under the sand. Everyone it eats becomes a burrower too. The last skimmer alive
+when time runs out wins the round. Matches are best of N rounds.
+
+Movement for both roles lives in `src/shared/sim.js` (`stepPlayer`, constants `K`, `ROLE`).
+It is shared by server and client prediction. Do not add randomness there.
+
+Everything not listed here (world generation, Play Now / Party matchmaking, lobby flow,
+bots filling seats, the renderer's look) stays as it is.
+
+## Removed from the old game
+Size-based eating, shards-as-score, banking, perks, pulse, relic/meteor/frenzy events,
+the shrinking storm. Shards stay only as **fuel pickups**.
+
+## Rules (server, `src/game.js`)
+
+Constants (put them in `C` in game.js):
+
+| name | value | meaning |
+|---|---|---|
+| DROP_TIME | 8 | s, spawn + countdown before the hunt |
+| LAST_LIGHT | 60 | s, final stretch of each round |
+| INTERMISSION | 7 | s between rounds |
+| MATCH_END | 12 | s results screen after the last round |
+| FUEL_SMALL / FUEL_BIG | 9 / 24 | fuel per pickup (big = ~1 in 8) |
+| FUEL_PICKUPS | 260 | target pickups on the map (never spawn on glass) |
+| DASH_COST / DASH_CD | 18 / 2.5 | fuel, seconds |
+| FLARES | 1 | per skimmer per round |
+| FLARE_RADIUS / FLARE_BLIND | 260 / 3 | units, seconds burrowers within radius are blinded |
+| THUMPERS | 2 | per skimmer per round (only when settings.sabotage) |
+| THUMPER_TIME | 6 | s a thumper keeps pounding |
+| ERUPT_WINDUP | 0.65 | s, burrower stunned in place; skimmers see the crack |
+| ERUPT_RADIUS | 78 | units; kills skimmers inside who are NOT on glass |
+| ERUPT_MISS_STUN | 1.6 | s stuck above ground after a miss (0.5 after a hit) |
+| ERUPT_CD | 2.2 | s between eruptions |
+| PAN_CRACK_START | last light | pans shrink to 55% radius over last light (send current radii) |
+
+Round flow: phases `lobby` (party only) -> `drop` -> `hunt` -> `intermission` -> next round,
+or after the final round `final` -> (party: `lobby`; public: new match `drop`).
+
+- **drop**: everyone respawns as a skimmer on/near glass pans, fuel = K.FUEL_START, flares and
+  thumpers refilled. At the end of drop the round's hunters become burrowers:
+  `settings.startHunters` (1 or 2) players. The first player eaten last round goes first;
+  then random. A burrower starts at a random sand spot at least 600 units from every skimmer.
+- **hunt**: lasts `settings.roundSeconds` (default 240). Last light is the final 60 s:
+  `dusk = 1` on burrowers (sim speed boost), pans crack/shrink.
+- A skimmer touched by an eruption becomes a burrower **at that spot** (role switch, keeps id).
+- Round ends when no skimmers remain (burrowers win) or time runs out (surviving skimmers win;
+  if exactly one remains they are "last light survivor").
+- **Noise** (server, each tick, per skimmer): cruise 0.25, boost 0.7, dash 1.0 (for 0.4 s),
+  fuel pickup 0.6 (big 0.9) for 0.3 s, flare 1.0, out of fuel 0.1. On glass noise x0.5.
+  Thumpers emit noise 1.0 for their lifetime. Burrowers only learn about skimmers through noise.
+- **Burrower blind**: a flared burrower's ripples are emptied for FLARE_BLIND seconds.
+- **Scoring** (match points): survive 1 pt per 10 s alive as a skimmer during hunt; each eat 3;
+  every surviving skimmer at time-out 8; burrowers win -> every burrower 3; flare that blinds a
+  burrower currently in windup 2. Crown: most eats in a round gets `crown = 1` next round
+  (only matters if they become a burrower).
+- **Bots** (must play both roles):
+  - Skimmer bots collect fuel; avoid warn cracks and any burrower they can see (surfaced);
+    retreat toward glass when a warn/eruption happened within 400 units in the last 3 s;
+    boost rarely; use their flare when a warn is within 120 of them; drop a thumper sometimes when
+    fleeing. Difficulty scales reaction time and how sneaky (low noise) they are.
+  - Burrower bots steer toward the strongest/nearest ripple from the burrower view, erupt when
+    a ripple is within ~60 units; wander otherwise. Never cheat with true skimmer positions.
+
+## Inputs (client -> server), message `{t:'input', s, a, b, d, f, h, e}`
+`s` sequence, `a` target angle, `b` boost held, `d` dash pressed, `f` flare pressed,
+`h` thumper pressed, `e` erupt pressed (burrower). Pressed flags are edge-triggered and must
+survive the server's input-queue trimming (as dash did before).
+
+## Visibility: two shared views per tick
+The server builds TWO shared JSON strings per tick and sends each client the one for its role,
+plus its private `me`:
+
+- **skimmer view**: all skimmers; burrowers only while surfaced (windup or stunned/out).
+- **burrower view**: all burrowers (pack sense); NO skimmers. Instead `rp` ripples.
+
+State message (both views):
+```
+{ t:'s', k:tick, ph:phase, tm:secondsLeft, rd:round, rn:roundsTotal, ll:lastLight 0|1,
+  p:[ [id, x, y, angle, role, flags, crown], ... ],          // flags: 1 dash, 2 boost, 4 surfaced, 8 windup, 16 blind
+  pr:[ r0, r1, ... ],                                          // current pan radii (cracking)
+  th:[ [x, y, ttlTenths], ... ],                               // thumpers: SKIMMER VIEW ONLY
+  rp:[ [x, y, strength0to9], ... ],                            // ripples: BURROWER VIEW ONLY
+  sk:skimmersLeft, bw:burrowerCount,
+  sa / sr / sall as before (fuel pickups, delta-coded; both views),
+  me:{ ... } }
+```
+Ripple rules: one per noisy skimmer or thumper per tick, position jittered by
+`(1 - strength) * 60` units (loud = exact). Thumpers look exactly like skimmers in ripples.
+
+Private `me`: `{ ack, role, x, y, a, vx, vy, dashT, stun, fuel, dcd, flares, thumpers, ecd,
+crown, dusk, alive, score }` (cooldowns in seconds; `alive` false only while spectating
+between rounds / in lobby).
+
+Events `ev` (array on the state message, same for both views unless noted):
+- `{k:'warn', id, x, y}` eruption windup started (show crack)
+- `{k:'erupt', id, x, y, hit}`
+- `{k:'eaten', id, by, x, y}` id became a burrower
+- `{k:'flare', id, x, y}`
+- `{k:'thump', id, x, y}` (skimmer view only)
+- `{k:'pick', id, x, y, big}` (only to the picker is fine)
+- `{k:'phase', ph, rd}` and `{k:'lastlight'}`
+- `{k:'roundEnd', winner:'skimmers'|'burrowers', survivors:[ids], crown:id|null}`
+- `{k:'matchEnd', standings:[[id, score], ...]}`
+
+`roster` message entries gain `score`, `eats`, `crown`. `welcome` keeps its shape
+(`perks` removed). Lobby settings: `bots, botCount, difficulty, roundSeconds (180/240/300/360),
+rounds (3|5), startHunters (1|2), sabotage (bool), maxPlayers, reroll`.
+
+## Client
+- `net.js`: predict own movement with `SSSim.stepPlayer` for either role (role from `me`).
+  Interpolate others from snapshot rows `[id,x,y,angle,role,flags,crown]`.
+- **Renderer, skimmer view**: as today, plus burrower surfacing (reuse the worm fx), warn crack
+  at `warn` (reuse the burrower warn disc), eruption burst, thumper fx (pounding dust ring),
+  flare (bright ember star + light), fuel pickups (reuse shard crystals), cracking pans
+  (pan radii from `pr`), last light (sun lower/redder, grade toward "final" mood).
+- **Renderer, burrower view ("blind")**: dark, desaturated world with only dune contours,
+  rocks as faint shapes and glass pans as dark no-go discs. Ripples are expanding rings at
+  their position, brightness by strength. Other burrowers glow faintly under the sand.
+  Own burrower: a moving bulge/trail in the sand. When flared: white-out then fade.
+- **HUD**: role banner ("You are a skimmer / You are the hunger"), fuel bar, dash/flare/thumper
+  (skimmer) or erupt cooldown (burrower) with keys, skimmers-left counter, round x/N, timer,
+  last-light warning, "you were eaten -> you hunt now" moment, round end and match standings,
+  scoreboard (Tab). Party lobby shows the new settings.
+- Keys: mouse steer; hold left mouse/Space = boost; Shift/right-click = dash;
+  F = flare; Q = thumper; burrower: left click/Space = erupt.
+
+## Renderer API (contract between `main.js` and `renderer.js`)
+Unchanged: `buildWorld(world, map)`, `setQuality`, `resize`, `adaptResolution`, `quality`,
+`resScale`, `players` (Map id -> skimmer visuals, used for labels/minimap), `screenToGround`,
+`toScreen`, `shake`, `flashOnce`, `burst`, `ring`.
+
+`render(dt, ctx)` where ctx is
+`{ players, shards, state, myId, myRole, roster, ripples, follow, cinematic }`:
+- `players`: interpolated objects `{ id, x, y, a, role, flags, crown }` (as many as the view has).
+  Role 0 -> skimmer model (as today). Role 1 -> burrower: only drawn when `flags & 4` (surfaced)
+  in skimmer view; in blind view drawn as a glowing under-sand shape.
+- `shards`: Map id -> [x, y, v] fuel pickups (v >= 5 = big). Hidden in blind view.
+- `state`: latest state message (uses `ph`, `tm`, `ll`, `pr`, `th`, `sk`).
+- `myRole`: 0 or 1. When 1 the renderer switches to the blind look.
+- `ripples`: array of `{ x, y, s }` (s 0..1) from `state.rp`; the renderer animates each as an
+  expanding ring (it must cope with a new array every tick: dedupe by spawning a ring per entry
+  per state tick, not per frame; `ctx.rippleTick` = state tick number).
+
+New one-shot methods main.js calls on events:
+`warn(x, y)`, `erupt(x, y, hit)`, `eaten(x, y, color)`, `flare(x, y)`, `thump(x, y)`,
+`pickup(x, y, big)`, `blind(seconds)` (own burrower got flared), `setDusk(0..1)`.
