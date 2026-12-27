@@ -2040,6 +2040,17 @@ export class Renderer {
       if (gi >= 4) continue;
       vu.uGlow.value[gi].set(g.x, g.y, g.z, g.s * (1 - g.t / g.life)); vu.uGlowCol.value[gi++].setRGB(g.r, g.g, g.b);
     }
+    // Keep danger signals first. Only the pilot lights their own exhaust,
+    // so a burrower never sees a hidden player through the dust.
+    if (volOn && !hideSkimmers && me && me.role === 0 && gi < 4) {
+      const s = me.s;
+      if (s.dash || s.boost) {
+        const trail = me.R * (s.dash ? 2.1 : 1.4);
+        vu.uGlow.value[gi].set(s.x - Math.cos(s.a) * trail, s.grp.position.y,
+          s.z - Math.sin(s.a) * trail, s.dash ? 1.1 : 0.38);
+        vu.uGlowCol.value[gi++].setRGB(2.6, 0.95, 0.24);
+      }
+    }
     for (; gi < 4; gi++) vu.uGlow.value[gi].w = 0;
     this.renderFrame(dt);
   }
