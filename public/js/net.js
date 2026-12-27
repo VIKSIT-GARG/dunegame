@@ -1,7 +1,7 @@
 // Netcode: client-side prediction for your own player (skimmer or burrower), and a
 // snapshot interpolation buffer for everything else the server lets you see.
-const SIM = window.SSSim;
-const DT = 1 / 30;
+const SIM = globalThis.SSSim;
+const DT = 1 / SIM.K.TICK_RATE;
 const INTERP_DELAY = 0.1;      // seconds behind the newest snapshot that remote players are drawn
 // server rule constants the prediction needs (docs/hunger-spec.md)
 const DASH_COST = 18;
@@ -28,7 +28,7 @@ export class Net {
     this.me = null;           // last private `me`
     this.role = 0;
     this.err = { x: 0, y: 0 }; // visual error offset, decays to hide corrections
-    this.back = { x: 0, y: 0, a: 0 }; // previous predicted step relative to the current one (render smoothing)
+    this.lastUpdate = null;
     this.acc = 0;
     this.map = null;
     this.simMap = null; this.simPr = null; this.simBase = null;
@@ -68,7 +68,7 @@ export class Net {
     while (this.snaps.length > 30) this.snaps.shift();
     this.latest = m;
     this.updatePredMap(m.pr);
-    if (m.me) this.reconcile(m.me, m.ph);
+    if (m.me) this.reconcile(m.me, m.ph, now);
   }
 
   // the server steps movement with the current (cracking) pan radii, not welcome.map's originals
@@ -80,11 +80,17 @@ export class Net {
     this.simMap = { obstacles: this.map.obstacles, pans: this.map.pans.map((p, i) => ({ ...p, r: pr[i] ?? p.r })) };
   }
 
-  reconcile(me, ph) {
+  reconcile(me, ph, now) {
     const prevRole = this.me ? this.me.role : null;
     this.me = me;
     this.role = me.role | 0;
-    if (!me.alive) { this.pred = null; this.pending.length = 0; return; }
+    if (!me.alive || (ph !== 'hunt' && ph !== 'drop')) {
+      this.pred = this.lastUpdate = null;
+      this.pending.length = this.acc = 0;
+      this.boosting = false;
+      return;
+    }
+    if (this.lastUpdate === null) this.lastUpdate = now;
     const auth = {
       role: me.role | 0, x: me.x, y: me.y, angle: me.a, fuel: me.fuel || 0, dashT: me.dashT || 0, stun: me.stun || 0,
       vx: me.vx || 0, vy: me.vy || 0, crown: me.crown ? 1 : 0, dusk: me.dusk ? 1 : 0,
@@ -101,33 +107,34 @@ export class Net {
     this.eruptReady = auth.role === 1 && hunting && me.ecd <= 0 && (me.stun || 0) <= 0 && !this.pending.some(p => p.pe);
     if (this.pred && prevRole === auth.role) {
       const ex = this.pred.x - auth.x, ey = this.pred.y - auth.y;
-      if (ex * ex + ey * ey > 250 * 250) { this.err.x = this.err.y = 0; this.back.x = this.back.y = 0; }   // teleport (respawn): snap
+      if (ex * ex + ey * ey > 250 * 250) { this.err.x = this.err.y = 0; }   // teleport (respawn): snap
       else { this.err.x += ex; this.err.y += ey; }
-    } else { this.err.x = this.err.y = 0; this.back.x = this.back.y = this.back.a = 0; }   // first state or eaten: snap
+    } else { this.err.x = this.err.y = 0; }   // first state or eaten: snap
     this.pred = auth;
   }
 
   // ---- outgoing input: fixed 30 Hz steps, predicted locally the same way the server runs them.
   // Pressed flags (dash, flare, thumper, erupt) stay latched in `input` until a step carries them,
   // so a tap between two steps is never lost. Returns the inputs to send this frame.
-  update(dt, input) {
+  update(now, input) {
+    if (this.lastUpdate === null || now <= this.lastUpdate) return [];
+    const dt = now - this.lastUpdate;
+    this.lastUpdate = now;
     const out = [];
-    this.acc = Math.min(this.acc + dt, DT * 5);
-    while (this.acc >= DT) {
-      this.acc -= DT;
+    // The timer and renderer share one monotonic clock. Beyond four missed
+    // ticks the server already glides on the last input (e.g. a background tab).
+    this.acc += Math.min(dt, DT * 4);
+    while (this.acc + 1e-9 >= DT) {
+      this.acc = Math.max(0, this.acc - DT);
       const inp = { s: ++this.seq, a: input.a, b: !!input.b, d: !!input.dash, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
       input.dash = input.flare = input.thump = input.erupt = false;
-      if (this.pred) {
-        const px = this.pred.x, py = this.pred.y, pa = this.pred.angle;
-        if (inp.d && this.dashReady) {
-          this.pred.dashT = SIM.K.DASH_TIME; this.pred.fuel = Math.max(0, this.pred.fuel - DASH_COST);
-          this.dashReady = false; inp.pd = true;
-        }
-        if (inp.e && this.eruptReady) { this.pred.stun = Math.max(this.pred.stun, ERUPT_WINDUP); this.eruptReady = false; inp.pe = true; }
-        const r = SIM.stepPlayer(this.pred, inp, DT, this.simMap || this.map);
-        this.boosting = !!r.boosting;
-        this.back.x = px - this.pred.x; this.back.y = py - this.pred.y; this.back.a = pa - this.pred.angle;
+      if (inp.d && this.dashReady) {
+        this.pred.dashT = SIM.K.DASH_TIME; this.pred.fuel = Math.max(0, this.pred.fuel - DASH_COST);
+        this.dashReady = false; inp.pd = true;
       }
+      if (inp.e && this.eruptReady) { this.pred.stun = Math.max(this.pred.stun, ERUPT_WINDUP); this.eruptReady = false; inp.pe = true; }
+      const r = SIM.stepPlayer(this.pred, inp, DT, this.simMap || this.map);
+      this.boosting = !!r.boosting;
       this.pending.push(inp);
       if (this.pending.length > 90) this.pending.shift();
       out.push(inp);
@@ -140,7 +147,7 @@ export class Net {
 
   // ---- interpolated view of every visible player for rendering
   // returns [{ id, x, y, a, role, flags, crown }]
-  view(now) {
+  view(now, input) {
     if (!this.snaps.length) return [];
     const renderT = now - this.clockOffset - INTERP_DELAY;
     let a = this.snaps[0], b = this.snaps[this.snaps.length - 1];
@@ -162,25 +169,28 @@ export class Net {
         id, x: jump ? rb[1] : ra[1] + (rb[1] - ra[1]) * t, y: jump ? rb[2] : ra[2] + (rb[2] - ra[2]) * t,
         a: jump ? rb[3] : lerpAngle(ra[3], rb[3], Math.min(1, t)), role: rb[4], flags: rb[5], crown: rb[6] || 0,
       };
-      if (id === this.myId) { mine = true; this.applyPred(p); }
+      if (id === this.myId) { mine = true; this.applyPred(p, input); }
       out.push(p);
     }
     // our own row can be missing from the view (e.g. a submerged burrower in a skimmer view): use the prediction
     if (!mine && this.pred && this.myId !== null) {
       const p = { id: this.myId, x: 0, y: 0, a: 0, role: this.pred.role, flags: 0, crown: this.pred.crown };
-      this.applyPred(p);
+      this.applyPred(p, input);
       out.push(p);
     }
     return out;
   }
 
-  applyPred(p) {
+  applyPred(p, input) {
     if (!this.pred) return;
-    // the prediction advances in 30 Hz steps; blend between the last two so 60+ fps looks continuous
-    const f = 1 - this.acc / DT;
-    p.x = this.pred.x + this.back.x * f + this.err.x; p.y = this.pred.y + this.back.y * f + this.err.y;
-    let ba = this.back.a; if (ba > Math.PI) ba -= Math.PI * 2; if (ba < -Math.PI) ba += Math.PI * 2;
-    p.a = this.pred.angle + ba * f;
+    // Preview the fraction of the upcoming tick using current controls. Never
+    // mutate the replay base or consume a latched ability from the render path.
+    const next = { ...this.pred };
+    if (input && this.acc > 0) SIM.stepPlayer(next, input, DT, this.simMap || this.map);
+    const f = this.acc / DT;
+    p.x = this.pred.x + (next.x - this.pred.x) * f + this.err.x;
+    p.y = this.pred.y + (next.y - this.pred.y) * f + this.err.y;
+    p.a = lerpAngle(this.pred.angle, next.angle, f);
     p.role = this.pred.role;
     if (p.role === 0) p.flags = (p.flags & ~3) | (this.pred.dashT > 0 ? 1 : 0) | (this.boosting ? 2 : 0);
   }

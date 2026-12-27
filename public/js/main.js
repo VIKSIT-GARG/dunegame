@@ -1,12 +1,13 @@
 // The Hunger client: menu, party lobby, networking, HUD and input.
-// Rendering lives in renderer.js, prediction and interpolation in net.js.
-import { Renderer, PRESETS } from './renderer.js';
+// Rendering lives in renderer.js and lite.js, prediction and interpolation in net.js.
+import { LiteRenderer } from './lite.js';
+import { Steering } from './steering.js';
+import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
 import { Net } from './net.js';
 import { sfx, setVolume, unlock } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const mini = $('minimap'), mctx = mini.getContext('2d');
 const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae', '#3de8d0', '#ff8f3d', '#8fa3ff', '#c8ff5f', '#ff5f5f', '#ffffff'];
 const DEMO_SEED = 0x5a1d;
 const SIM = window.SSSim;
@@ -28,26 +29,42 @@ const save = (k, v) => localStorage.setItem('ss_' + k, String(v));
 setVolume(prefs.volume);
 
 // ---------- renderer, with a live demo world behind the menu
-let renderer = null;
-try {
-  renderer = new Renderer($('game'), $('labels'));
-  renderer.setQuality(prefs.gfx || guessQuality());
-  renderer.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
-} catch (e) {
-  console.error(e);
-  $('error').textContent = 'Your browser could not start WebGL 2. Try a recent Chrome, Edge or Firefox.';
-  $('playNow').disabled = $('party').disabled = true;
+let renderer, lite, webgl;
+function selectGraphics(quality) {
+  if (quality !== 'lite') {
+    try {
+      webgl ??= new Renderer($('game'), $('labels'));
+      webgl.setQuality(quality);
+      if (renderer !== webgl) webgl.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
+      renderer = webgl;
+    } catch (e) {
+      console.warn('WebGL unavailable, using Lite', e);
+      quality = 'lite';
+    }
+  }
+  if (quality === 'lite') {
+    lite ??= new LiteRenderer($('lite'), GROUND_SCALE_Y);
+    lite.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
+    renderer = lite;
+  }
+  $('lite').classList.toggle('hidden', renderer !== lite);
+  $('autoRes').disabled = renderer === lite;
+  $('gfx').value = renderer.quality;
 }
+selectGraphics(prefs.gfx || guessQuality());
+const hudOptions = renderer === lite ? { willReadFrequently: true } : {};
+const mini = $('minimap'), mctx = mini.getContext('2d', hudOptions);
 // renderer one-shots are new; call them only if this renderer build has them
 const R = (method, ...args) => { if (renderer && typeof renderer[method] === 'function') { try { return renderer[method](...args); } catch (e) { console.error(e); } } };
 function guessQuality() {
   // phones and integrated GPUs start lower; dynamic resolution handles the rest
-  if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return 'low';
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
     const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
     const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
-    if (/Intel|UHD|Iris|Mali|Adreno|PowerVR|SwiftShader|llvmpipe/i.test(name)) return 'medium';
+    if (!gl || /SwiftShader|llvmpipe|software/i.test(name)) return 'lite';
+    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return 'low';
+    if (/Intel|UHD|Iris|Mali|Adreno|PowerVR/i.test(name)) return 'medium';
   } catch {}
   return 'high';
 }
@@ -80,8 +97,11 @@ $('openHowto').onclick = () => $('howto').showModal();
 $('openSettings').onclick = () => $('settings').showModal();
 
 // ---------- settings dialog
-$('gfx').value = renderer ? renderer.quality : 'high';
-$('gfx').onchange = () => { prefs.gfx = $('gfx').value; save('gfx', prefs.gfx); if (renderer) renderer.setQuality(prefs.gfx); };
+$('gfx').onchange = () => {
+  selectGraphics($('gfx').value);
+  prefs.gfx = renderer.quality;
+  save('gfx', prefs.gfx);
+};
 $('autoRes').checked = prefs.autoRes;
 $('autoRes').onchange = () => {
   prefs.autoRes = $('autoRes').checked; save('autores', prefs.autoRes ? 1 : 0);
@@ -99,6 +119,7 @@ function show(screen) {
   $('lobby').classList.toggle('hidden', screen !== 'lobby');
   $('hud').classList.toggle('hidden', screen !== 'game');
   if (screen !== 'game') {
+    resetControls();
     $('results').classList.add('hidden'); $('blindOut').classList.add('hidden'); $('moment').classList.add('hidden');
     for (const el of $('labels').children) el.style.display = 'none';
   }
@@ -173,6 +194,7 @@ function handle(m) {
 
 function onState(m) {
   const now = performance.now() / 1000;
+  if (m.me?.alive && (!latest?.me?.alive || (m.ph === 'drop' && G.ph !== 'drop'))) resetControls(m.me.a);
   net.onState(m, now);
   latest = m;
   if (m.ph === 'lobby' && current === 'game') show('lobby');
@@ -387,7 +409,8 @@ function onPhase(prev, ph, m) {
   if (ph === 'drop') {
     G.roundEnd = null; G.matchEnd = null; G.maxThumpers = me.thumpers || 0; G.warns.length = 0; G.ripples.length = 0; G.lowWarned = 0;
     $('results').classList.add('hidden');
-    moment('skim', roundLabel(), 'The sand is still', `Fill your tank. Something wakes in ${m.tm}s.`, 3.2);
+    const controls = matchMedia('(pointer: coarse)').matches ? 'Touch to steer · Two fingers to boost' : 'WASD, arrows or mouse to steer · Space to boost';
+    moment('skim', roundLabel(), 'The sand is still', controls, 3.2);
   } else if (ph === 'hunt') {
     G.huntAt = performance.now() / 1000;
     $('results').classList.add('hidden');
@@ -584,7 +607,7 @@ function setFuel(fuel) {
   $('fuel').classList.toggle('empty', fuel <= 0.01);
   if (latest && latest.ph === 'hunt') {
     const lvl = fuel <= 0.01 ? 3 : fuel < 8 ? 2 : low ? 1 : 0;
-    if (lvl > G.lowWarned) { sfx.lowFuel(); if (lvl === 1) banner('Fuel low. Find crystals.', 'hot', 2.2); if (lvl === 3) banner('Out of fuel. You are crawling.', 'hot', 2.5); }
+    if (lvl > G.lowWarned) { sfx.lowFuel(); if (lvl === 1) banner('Fuel low. Follow the gold diamond.', 'hot', 2.2); if (lvl === 3) banner('Out of fuel. You are crawling.', 'hot', 2.5); }
     G.lowWarned = lvl ? Math.max(G.lowWarned, lvl) : 0;
   }
 }
@@ -661,14 +684,17 @@ function setScoreboard(v) { sbOpen = v; $('scoreboard').classList.toggle('hidden
 // ---------- minimap
 function drawMinimap(players, now) {
   if (!latest || !map) return;
-  const S = mini.width, k = S / WORLD, s = latest, blind = G.role === 1;
+  const S = mini.width, pad = 11, k = (S - pad * 2) / WORLD, s = latest, blind = G.role === 1;
   const pans = pansNow().pans;
   mctx.clearRect(0, 0, S, S);
   mctx.save();
-  mctx.beginPath(); mctx.arc(S / 2, S / 2, S / 2, 0, Math.PI * 2); mctx.clip();
+  // The playable area is square. Leave room for the heading marker at all four corners.
+  mctx.translate(pad, pad);
+  mctx.strokeStyle = 'rgba(255,230,190,0.5)';
+  mctx.strokeRect(0, 0, WORLD * k, WORLD * k);
   const dot = (x, y, r, fill) => { mctx.fillStyle = fill; mctx.beginPath(); mctx.arc(x * k, y * k, r, 0, Math.PI * 2); mctx.fill(); };
   if (!blind) {
-    mctx.fillStyle = 'rgba(217,163,95,0.28)'; mctx.fillRect(0, 0, S, S);
+    mctx.fillStyle = 'rgba(217,163,95,0.28)'; mctx.fillRect(0, 0, WORLD * k, WORLD * k);
     for (const p of pans) dot(p.x, p.y, p.r * k, 'rgba(111,227,238,0.6)');
     for (const o of map.obstacles) dot(o.x, o.y, Math.max(1.2, o.r * k), 'rgba(40,24,30,0.85)');
     // fuel: tiny embers, the big ones brighter
@@ -706,31 +732,46 @@ function drawMinimap(players, now) {
       dot(p.x, p.y, 5, 'rgba(255,138,61,0.25)'); dot(p.x, p.y, 2.5, '#ff8a3d');
     }
   }
-  const m = myPos();
-  if (m && latest.me && latest.me.alive !== false) {
-    mctx.fillStyle = blind ? '#ffd0a8' : info(myId).color;
-    mctx.beginPath(); mctx.arc(m.x * k, m.y * k, 5, 0, Math.PI * 2); mctx.fill();
-    mctx.strokeStyle = '#fff'; mctx.lineWidth = 1.5; mctx.stroke();
+  const m = players.find(p => p.id === myId);
+  if (m && latest.me?.alive) {
+    mctx.translate(m.x * k, m.y * k);
+    mctx.rotate(m.a);
+    mctx.fillStyle = blind ? '#ffd0a8' : '#8ffaff';
+    mctx.strokeStyle = '#131329'; mctx.lineWidth = 2; mctx.lineJoin = 'round';
+    mctx.beginPath(); mctx.moveTo(9, 0); mctx.lineTo(-6, -6);
+    mctx.lineTo(-3, 0); mctx.lineTo(-6, 6); mctx.closePath();
+    mctx.stroke(); mctx.fill();
   }
   mctx.restore();
 }
 
 // ---------- input
 const input = { a: 0, b: false, dash: false, flare: false, thump: false, erupt: false };
-let mouseX = innerWidth / 2, mouseY = innerHeight / 3, mouseDown = false, spaceDown = false, touchBoost = false;
+const steering = new Steering(GROUND_SCALE_Y);
+let mouseDown = false, spaceDown = false, touchBoost = false;
+function resetControls(angle = steering.angle) {
+  steering.reset(angle);
+  mouseDown = spaceDown = touchBoost = false;
+  input.b = input.dash = input.flare = input.thump = input.erupt = false;
+  setScoreboard(false);
+}
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
 const burrowing = () => G.role === 1;
-addEventListener('mousemove', e => { if (Math.abs(e.clientX - mouseX) + Math.abs(e.clientY - mouseY) > 3) steer = 'mouse'; mouseX = e.clientX; mouseY = e.clientY; });
+function point(e) {
+  steering.point(e.clientX - innerWidth / 2, e.clientY - innerHeight / 2);
+}
+$('game').addEventListener('mousemove', point);
 $('game').addEventListener('mousedown', e => {
   if (e.button === 2) { if (burrowing()) input.erupt = true; else input.dash = true; }
   else { mouseDown = true; if (burrowing()) input.erupt = true; }
 });
 $('game').addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mouseup', e => { if (e.button !== 2) mouseDown = false; });
-addEventListener('blur', () => { mouseDown = spaceDown = false; setScoreboard(false); });
+addEventListener('blur', () => resetControls());
 addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
+  if (steering.key(e.code, true)) { e.preventDefault(); return; }
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
@@ -741,52 +782,34 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => {
   if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false);
-  if (DIRS[e.code]) keysDown.delete(e.code);
+  steering.key(e.code, false);
 });
-// keyboard steering: WASD or arrows point the way on screen (W/Up = up the screen). Mouse movement
-// takes over again as soon as the mouse moves.
-const DIRS = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
-const keysDown = new Set();
-let steer = 'mouse';
-addEventListener('keydown', e => {
-  if (current !== 'game' || typing() || !DIRS[e.code]) return;
-  e.preventDefault(); keysDown.add(e.code); steer = 'keys';
-});
-addEventListener('blur', () => keysDown.clear());
 $('abDash').addEventListener('click', () => input.dash = true);
 $('abFlare').addEventListener('click', () => input.flare = true);
 $('abThump').addEventListener('click', () => input.thump = true);
 $('abErupt').addEventListener('click', () => input.erupt = true);
 setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
 const touch = e => {
-  e.preventDefault();
-  if (e.touches.length) { mouseX = e.touches[0].clientX; mouseY = e.touches[0].clientY; }
-  touchBoost = e.touches.length >= 2;
-  if (e.type === 'touchstart' && e.touches.length >= 2 && burrowing()) input.erupt = true;
+  if (e.cancelable) e.preventDefault();
+  // Only fingers on the playfield count. Tapping a HUD ability shouldn't boost.
+  const fingers = e.targetTouches;
+  if (fingers.length) point(fingers[0]);
+  touchBoost = fingers.length >= 2;
+  if (e.type === 'touchstart' && touchBoost && burrowing()) input.erupt = true;
 };
-for (const t of ['touchstart', 'touchmove', 'touchend']) $('game').addEventListener(t, touch, { passive: false });
+for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game').addEventListener(t, touch, { passive: false });
 
-const aimHit = {};
-function updateAim() {
+// Keep sending inputs when GPU frames arrive slower than the simulation.
+// Also sample immediately before drawing so each frame sees the latest turn.
+function pumpInput() {
+  if (current !== 'game' || !net.pred || document.hidden) return;
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
-  const m = myPos();
-  if (!m) return;
-  if (steer === 'keys') {
-    let kx = 0, ky = 0;
-    for (const c of keysDown) { kx += DIRS[c][0]; ky += DIRS[c][1]; }
-    if (!kx && !ky) return;                            // keys released: keep heading
-    // turn the screen direction into a ground direction through the camera
-    const c = renderer.toScreen(m.x, m.y, 0);
-    if (!c) return;
-    const n = Math.hypot(kx, ky), t = renderer.screenToGround(c.x + kx / n * 200, c.y + ky / n * 200, aimHit);
-    if (t) input.a = Math.atan2(t.y - m.y, t.x - m.x);
-    return;
+  input.a = steering.angle;
+  for (const inp of net.update(performance.now() / 1000, input)) {
+    send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
   }
-  const hit = renderer.screenToGround(mouseX, mouseY, aimHit);
-  if (!hit) return;
-  // aim from the predicted position, so steering responds on the very next frame
-  if (Math.hypot(hit.x - m.x, hit.y - m.y) > 6) input.a = Math.atan2(hit.y - m.y, hit.x - m.x);
 }
+setInterval(pumpInput, 1000 / (2 * SIM.K.TICK_RATE));
 
 // ---------- worm senses
 const noTremors = [];
@@ -807,14 +830,48 @@ function wormSense(players) {
   return { tremors, inRange };
 }
 
-// arrows at the screen edge toward noise you can't see yet (worm only)
-const radar = $('radar'), rctx = radar.getContext('2d');
+// The cyan chevron tracks the requested course even while the hull is turning.
+// When fuel is low a gold diamond points to the closest visible pickup.
+function drawCourse(w, h) {
+  const p = net.pred;
+  if (!p) return;
+  const radius = Math.max(38, Math.min(86, h * 0.09));
+  const a = Math.atan2(Math.sin(input.a) * GROUND_SCALE_Y, Math.cos(input.a));
+  rctx.save();
+  rctx.translate(w / 2, h / 2);
+  rctx.strokeStyle = '#142338'; rctx.lineWidth = 2; rctx.lineJoin = 'round';
+  rctx.save();
+  rctx.rotate(a); rctx.translate(radius, 0);
+  rctx.fillStyle = '#95f9ff';
+  rctx.beginPath(); rctx.moveTo(7, 0); rctx.lineTo(-4, -10); rctx.lineTo(-1, 0);
+  rctx.lineTo(-4, 10); rctx.closePath(); rctx.stroke(); rctx.fill();
+  rctx.restore();
+  if (p.fuel < RULES.FUEL_LOW) {
+    let best = Infinity, target;
+    for (const shard of net.shards.values()) {
+      const d = (shard[0] - p.x) ** 2 + (shard[1] - p.y) ** 2;
+      if (d < best) { best = d; target = shard; }
+    }
+    if (target) {
+      const angle = Math.atan2((target[1] - p.y) * GROUND_SCALE_Y, target[0] - p.x);
+      rctx.translate(Math.cos(angle) * (radius + 22), Math.sin(angle) * (radius + 22));
+      rctx.rotate(Math.PI / 4);
+      rctx.fillStyle = '#ffce65';
+      rctx.fillRect(-5, -5, 10, 10); rctx.strokeRect(-5, -5, 10, 10);
+    }
+  }
+  rctx.restore();
+}
+
+// Arrows at the screen edge toward noise you can't see yet (worm only).
+const radar = $('radar'), rctx = radar.getContext('2d', hudOptions);
 function drawRadar(now) {
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
   rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   rctx.clearRect(0, 0, W, H);
-  if (G.role !== 1 || !latest || latest.ph !== 'hunt') return;
+  if (G.role === 0) return drawCourse(W, H);
+  if (!latest || latest.ph !== 'hunt' || now < G.blindUntil) return;
   const m = myPos(); if (!m) return;
   const c = renderer.toScreen(m.x, m.y, 0); if (!c) return;
   // strongest recent noise per direction sector, so a crowd doesn't become an arrow wall
@@ -853,7 +910,7 @@ function drawRadar(now) {
 }
 
 // ---------- main loop
-let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, warmup = 2;
+let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, nextAdapt = last + 1000;
 const emptyMap = new Map(), noRipples = [];
 // a renderer hiccup must never kill the loop (input, HUD and netcode keep running)
 let renderErrors = 0;
@@ -861,7 +918,7 @@ function safeRender(dt, ctx) {
   try { renderer.render(dt, ctx); } catch (e) { if (renderErrors++ < 3) console.error(e); }
 }
 function frame(now) {
-  const rawMs = now - last;
+  const rawMs = Math.max(0, now - last);
   const dt = Math.min(0.05, rawMs / 1000); last = now;
   const tsec = now / 1000;
   avgMs += (Math.min(rawMs, 100) - avgMs) * 0.05;
@@ -881,9 +938,8 @@ function frame(now) {
     const f = window.__ssFake;  // staged scenes for automated screenshots (may carry myRole, ripples, rippleTick)
     if (f) safeRender(dt, { myRole: 0, ripples: noRipples, rippleTick: 0, ...f });
     else if (myId !== null && current === 'game') {
-      updateAim();
-      for (const inp of net.update(dt, input)) send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
-      const players = net.view(tsec);
+      pumpInput();
+      const players = net.view(tsec, input);
       G.view = players;
       updateNoise(dt, tsec);
       // last light: ease the dusk in over a few seconds
@@ -897,7 +953,7 @@ function frame(now) {
         if (target) follow = { x: target.x, y: target.y };
       }
       const worm = wormSense(players);
-      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, rippleTick: G.rpTick, follow,
+      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, recentRipples: G.ripples, rippleTick: G.rpTick, follow,
         tremors: worm.tremors, eruptR: RULES.ERUPT_R, inRange: worm.inRange, windup: (latest && latest.me && latest.me.windup) || 0 });
       drawRadar(tsec);
       drawMinimap(players, tsec);
@@ -909,8 +965,12 @@ function frame(now) {
       // menu and lobby: slow cinematic drift over the dunes
       safeRender(dt, { players: [], shards: emptyMap, state: null, myId: null, myRole: 0, roster, ripples: noRipples, rippleTick: 0, cinematic: true });
     }
-    warmup -= dt;
-    if (prefs.autoRes && warmup <= 0) renderer.adaptResolution(avgMs);
+    // Use wall time even on a struggling GPU. Reallocating render targets
+    // every frame can itself trigger another burst of slow frames.
+    if (renderer !== lite && prefs.autoRes && now >= nextAdapt && !document.hidden) {
+      renderer.adaptResolution(avgMs);
+      nextAdapt = now + 350;
+    }
   }
   const showStats = prefs.stats && current === 'game';
   $('stats').classList.toggle('hidden', !showStats);

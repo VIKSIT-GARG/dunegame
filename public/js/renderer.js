@@ -247,6 +247,7 @@ const PAN_GLSL = `
   }`;
 const MARGIN = 1100;          // terrain beyond the arena edge
 const CAM_OFFSET = new THREE.Vector3(0, 540, 380);
+export const GROUND_SCALE_Y = CAM_OFFSET.y / CAM_OFFSET.length();
 const SKIM_R = 18;            // skimmers are one fixed size now
 const WORM_R = 46;            // burrower body radius (visual)
 const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
@@ -737,7 +738,7 @@ export class Renderer {
   adaptResolution(avgMs) {
     const target = 1000 / 58;
     let s = this.resScale;
-    if (avgMs > target * 1.15) s = Math.max(0.6, s - 0.05);
+    if (avgMs > target * 1.15) s = Math.max(0.6, s * Math.sqrt(target / avgMs));
     else if (avgMs < target * 0.8) s = Math.min(1, s + 0.025);
     if (Math.abs(s - this.resScale) > 0.001) { this.resScale = s; this.resize(); }
   }
@@ -959,6 +960,7 @@ export class Renderer {
   // flashes when it mirrors the sun into the camera, so glints twinkle as the view moves.
   sandGlints(material) {
     material.onBeforeCompile = sh => {
+      sh.uniforms.uArenaSize = { value: this.W };
       sh.uniforms.uGlint = this.glintUniform;
       sh.uniforms.uSunDir = { value: SUN_DIR };
       sh.uniforms.uBlind = BLIND;
@@ -966,8 +968,17 @@ export class Renderer {
       sh.uniforms.uMe = ME; sh.uniforms.uMeFx = MEFX; sh.uniforms.uTrem = TREM; sh.uniforms.uBody = BODY;
       sh.vertexShader = 'varying vec3 vGW;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
         '#include <worldpos_vertex>\n vGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + RIPPLE_GLSL + BLIND_TERRAIN_GLSL + '\n' + sh.fragmentShader
-        .replace('#include <opaque_fragment>', 'if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r), normalize((vec4(normal, 0.0) * viewMatrix).xyz)), uBlind);\n#include <opaque_fragment>')
+      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uArenaSize;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + RIPPLE_GLSL + BLIND_TERRAIN_GLSL + '\n' + sh.fragmentShader
+        .replace('#include <opaque_fragment>', `
+          if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r), normalize((vec4(normal, 0.0) * viewMatrix).xyz)), uBlind);
+          // Mark the exact collision boundary on the sand, including on slopes.
+          vec2 margin = min(vGW.xz, vec2(uArenaSize) - vGW.xz);
+          float edgeDist = min(margin.x, margin.y);
+          float stripe = step(0.5, fract((vGW.x + vGW.z) / 32.0));
+          outgoingLight *= mix(0.38, 1.0, smoothstep(-14.0, 0.0, edgeDist));
+          outgoingLight = mix(outgoingLight, vec3(2.0, 0.48, 0.12),
+            (1.0 - smoothstep(1.3, 3.0, abs(edgeDist))) * (0.45 + stripe * 0.55));
+          #include <opaque_fragment>`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         if (uGlint > 0.0) {
           vec3 cell = floor(vGW * 0.3);
@@ -1034,7 +1045,10 @@ export class Renderer {
     const R = rng(map.seed || 1);
 
     // terrain heightfield with PBR sand
-    const size = world + MARGIN * 2, seg = 256;
+    // On Low, spend fewer vertices on distant dunes and decorative meshes.
+    // The collision map, glass radii and height sampler stay identical.
+    const low = this.quality === 'low';
+    const size = world + MARGIN * 2, seg = low ? 160 : 256;
     const terrainGeo = seg => {
       const geo = new THREE.PlaneGeometry(size, size, seg, seg).rotateX(-Math.PI / 2);
       const pos = geo.attributes.position, col = new Float32Array(pos.count * 3), uv = geo.attributes.uv;
@@ -1282,7 +1296,7 @@ export class Renderer {
         tint.copy(rockBase).offsetHSL((o.tint - 0.5) * 0.03, (o.tint - 0.5) * 0.15, (o.tint - 0.5) * 0.18);
         m.setColorAt(i, tint);
       };
-      chunked(rockGeo(v, 3), this.mat.rock, list, put, { shadow: true });
+      chunked(rockGeo(v, low ? 2 : 3), this.mat.rock, list, put, { shadow: true });
     }
 
     // spires: lathe profile (hoodoo with a cap), strata and noise displacement
@@ -1290,9 +1304,9 @@ export class Renderer {
       new THREE.Vector2(1.0, 0), new THREE.Vector2(0.92, 0.1), new THREE.Vector2(0.7, 0.28), new THREE.Vector2(0.56, 0.5),
       new THREE.Vector2(0.5, 0.66), new THREE.Vector2(0.6, 0.78), new THREE.Vector2(0.98, 0.87), new THREE.Vector2(0.92, 0.95),
       new THREE.Vector2(0.45, 1.0), new THREE.Vector2(0.01, 1.01),
-    ]).getPoints(48);
+    ]).getPoints(low ? 24 : 48);
     const spireVariants = [0, 1].map(v => {
-      let ge = new THREE.LatheGeometry(prof, 28);
+      let ge = new THREE.LatheGeometry(prof, low ? 14 : 28);
       ge.deleteAttribute('normal'); ge.deleteAttribute('uv');
       ge = mergeVertices(ge, 1e-4);
       const p = ge.attributes.position, ao = new Float32Array(p.count * 3);
@@ -1334,7 +1348,7 @@ export class Renderer {
       }
     }
     const boneBase = new THREE.Color(1, 1, 1);
-    chunked(new THREE.TorusGeometry(1, 0.055, 10, 48, Math.PI), this.mat.bone, ribList, (m, i, r) => {
+    chunked(new THREE.TorusGeometry(1, 0.055, low ? 6 : 10, low ? 24 : 48, Math.PI), this.mat.bone, ribList, (m, i, r) => {
       setM(m, i, r.x, this.heightAt(r.x, r.z) - r.s * 0.08, r.z, r.s, r.s * 1.25, r.s, -r.rot + Math.PI / 2, r.lean, 0);
       jitter(m, i, boneBase, 0.1);
     }, { shadow: true });
@@ -1390,7 +1404,7 @@ export class Renderer {
     chunked(pebbleGeo, this.mat.pebble, pebbles, (m, i, p) => {
       setM(m, i, p.x, this.heightAt(p.x, p.z) - p.s * 0.2, p.z, p.s, p.s * 0.6, p.s, p.ry);
       jitter(m, i, pebbleBase, 0.25);
-    }, { detail: true, receive: true, density: true, grid: 2 });
+    }, { detail: true, receive: true, density: true, grid: 4 });
     const twig = new THREE.ConeGeometry(0.08, 1, 4).translate(0, 0.5, 0);
     const parts = [];
     for (let k = 0; k < 7; k++) {
@@ -1405,7 +1419,7 @@ export class Renderer {
     chunked(this.geo.grassTuft, this.mat.grass, grass, (m, i, t) => {
       setM(m, i, t.x, t.h - 0.5, t.z, t.s, t.s * (0.8 + R() * 0.6), t.s, t.ry);
       jitter(m, i, pebbleBase, 0.3);
-    }, { detail: true, density: true, grid: 2 });
+    }, { detail: true, density: true, grid: 4 });
 
     this.building = true;
     this.setQuality(this.quality);
@@ -1431,7 +1445,7 @@ export class Renderer {
     const counts = inst.map(m => m.count);
     for (const m of inst) { m.count = 1; this.dummy0 = this.dummy0 || new THREE.Object3D(); this.dummy0.position.set(x, 10, z); this.dummy0.scale.setScalar(10); this.dummy0.updateMatrix(); m.setMatrixAt(0, this.dummy0.matrix); m.instanceMatrix.needsUpdate = true; }
     const glass = [this.glassCheap, this.reflector].filter(Boolean), glassVis = glass.map(g => g.visible);
-    for (const g of glass) g.visible = true;
+    for (const g of glass) g.visible = g === this.glassCheap || !!this.P.mirror;
     const vis = this.blindHide.map(m => m.visible);
     for (const m of this.blindHide) m.visible = true;
     this.camera.position.copy(at).addScaledVector(CAM_OFFSET, 1.1); this.camera.lookAt(at); this.camera.updateMatrixWorld();
@@ -1839,8 +1853,9 @@ export class Renderer {
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 2));
     } else if (me) {
       this.v3.set(me.x, this.heightAt(me.x, me.z), me.z);
-      // follow tightly: the skimmer is already smooth, so lag here only adds felt latency
-      this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 14));
+      // Steering is relative to screen centre. Follow the interpolated hull
+      // directly, including the first frame after a spawn or camera cut.
+      this.camTarget.copy(this.v3);
     } else if (ctx.follow) {
       this.v3.set(ctx.follow.x, this.heightAt(ctx.follow.x, ctx.follow.y), ctx.follow.y);
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 4));
@@ -2427,7 +2442,7 @@ export class Renderer {
     for (const p of players) {
       const id = p.id, s = this.players.get(id), role = p.role | 0;
       // skimmer view: skimmers only; blind view: the pack (no skimmers are ever labelled there)
-      if (!s || role !== myRole) continue;
+      if (!s || role !== myRole || (id === myId && role === 0)) continue;
       seen.add(id);
       let el = this.labels.get(id);
       if (!el) { el = document.createElement('div'); el.className = 'label'; this.labelsEl.appendChild(el); this.labels.set(id, el); }

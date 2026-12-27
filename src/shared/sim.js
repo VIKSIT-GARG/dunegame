@@ -25,7 +25,7 @@
     FUEL_START: 60,
     FUEL_IDLE: 1.6,            // per second, always (engines idle)
     FUEL_BOOST: 13,            // extra per second while boosting
-    SKIM_TURN: 6.5,            // rad/s
+    SKIM_TURN: 12,             // rad/s: 90 degrees in four ticks
     // burrower
     BURROW_RADIUS: 30,
     BURROW_SPEED: 236,
@@ -54,9 +54,17 @@
       const dx = p.x - o.x, dy = p.y - o.y, min = o.r + R;
       const d2 = dx * dx + dy * dy;
       if (d2 < min * min) {
-        const d = Math.sqrt(d2) || 0.001;
-        p.x = o.x + dx / d * min;
-        p.y = o.y + dy / d * min;
+        const d = Math.sqrt(d2);
+        const nx = d ? dx / d : 1, ny = d ? dy / d : 0;
+        // A head-on hit has no tangential velocity. Deflect part of the
+        // blocked movement toward the nearer side so holding a key doesn't
+        // pin the hull. Leave glancing hits and the pilot's heading alone.
+        const tangent = Number.isFinite(p.angle) ? nx * Math.sin(p.angle) - ny * Math.cos(p.angle) : 1;
+        const slide = Math.max(0, 0.5 - Math.abs(tangent)) * (min - d) / min;
+        const turn = tangent < 0 ? -slide : slide;
+        const scale = min / Math.sqrt(1 + turn * turn);
+        p.x = o.x + (nx - ny * turn) * scale;
+        p.y = o.y + (ny + nx * turn) * scale;
       }
     }
   }

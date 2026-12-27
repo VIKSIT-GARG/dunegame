@@ -14,7 +14,8 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--bone); font: 15px/1.45 var(--body);
   background: radial-gradient(ellipse at 70% 30%, #6b3a2a 0%, #2b1a2a 50%, #120f22 100%); user-select: none; }
-canvas#game { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: crosshair; }
+canvas#lite { position: fixed; inset: 0; pointer-events: none; }
+canvas#game { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: crosshair; touch-action: none; }
 .hidden { display: none !important; }
 .muted { color: rgba(243, 230, 207, 0.62); font-weight: 400; }
 .error { color: #ff9a80; min-height: 1.4em; margin: 6px 0 0; }
@@ -142,7 +143,7 @@ dialog form { margin-top: 16px; }
 #feed div { padding: 4px 10px; border-radius: 8px; background: var(--dusk-glass); animation: fade 6s forwards; }
 #feed .bad { color: #ffb59c; }
 @keyframes fade { 85% { opacity: 1; } 100% { opacity: 0; } }
-#stats { position: absolute; top: 116px; left: 50%; transform: translateX(-50%); font: 12px var(--body); color: rgba(243,230,207,0.7); white-space: nowrap; }
+#stats { position: absolute; bottom: 132px; left: 12px; font: 12px var(--body); text-shadow: 0 1px 3px #000; color: rgba(243,230,207,0.7); white-space: nowrap; }
 
 /* big role moments: hunt start, eaten, countdown */
 #moment { position: absolute; left: 50%; top: 27%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; text-shadow: 0 3px 18px rgba(0,0,0,0.85); }
@@ -217,7 +218,7 @@ dialog form { margin-top: 16px; }
 #blindOut b { font: 700 48px var(--condensed); letter-spacing: 0.2em; text-transform: uppercase; }
 #blindOut span { font: 700 26px var(--condensed); font-variant-numeric: tabular-nums; }
 
-#minimap { position: absolute; bottom: 12px; right: 12px; width: 180px; height: 180px; border-radius: 50%; background: rgba(25, 26, 53, 0.55); border: 1px solid var(--line); }
+#minimap { position: absolute; bottom: 12px; right: 12px; width: 180px; height: 180px; border-radius: 12px; background: rgba(25, 26, 53, 0.78); border: 1px solid var(--line); }
 #minimap.blind { background: rgba(8, 6, 14, 0.82); border-color: rgba(224,87,59,0.35); }
 #bottomLeft { position: absolute; bottom: 14px; left: 12px; display: flex; gap: 8px; align-items: center; }
 .chip { border: 1px solid var(--line); background: var(--dusk-glass); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
@@ -259,13 +260,6 @@ dialog form { margin-top: 16px; }
 .floater.loss { color: var(--rust); }
 @keyframes floatUp { from { opacity: 1; translate: 0 0; } to { opacity: 0; translate: 0 -46px; } }
 
-@media (max-width: 700px) {
-  #minimap { width: 120px; height: 120px; }
-  .bottomHud { bottom: 140px; gap: 10px; }
-  .gauges { width: 190px; }
-  #moment .big { font-size: 46px; } #moment.eaten .big { font-size: 56px; }
-  #burrowHud .hint { display: none; }
-}
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 /* live scores: always on, top right */
@@ -291,4 +285,71 @@ dialog form { margin-top: 16px; }
 #coach h3 { margin: 0 0 8px; font: 700 22px var(--condensed); color: var(--ember); }
 #coach ol { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 6px; font-size: 14px; line-height: 1.35; }
 #coach p { margin: 0; font-size: 13px; }
-@media (max-width: 700px) { #live { width: 170px; font-size: 12px; top: auto; bottom: 200px; } #coach { top: 52px; left: 8px; } }
+
+/* Reserve the centre for steering, and keep the controls clear of the map. */
+@media (max-width: 1680px) {
+  #bottomLeft .ghost { display: none; }
+}
+@media (max-width: 1100px) {
+  #bottomLeft { flex-direction: column; align-items: start; }
+  #count { display: none; }
+  #minimap { width: 146px; height: 146px; }
+  #moment .big, #moment.eaten .big { font-size: 44px; }
+  #moment .sub { font-size: 15px; }
+  #moment .kicker { font-size: 12px; }
+  #live { width: 178px; font-size: 12px; }
+}
+@media (max-width: 880px), (max-height: 520px) {
+  #minimap { width: 106px; height: 106px; right: 8px; bottom: 8px; }
+  #bottomLeft { left: 8px; bottom: 8px; }
+  .bottomHud { bottom: 12px; gap: 10px; }
+  .gauges { width: 174px; padding: 7px 10px; gap: 5px; }
+  .gauges .lbl { font-size: 10px; }
+  .gauges .lbl b { font-size: 14px; }
+  #noise.glass .lbl span::after, #fuel.empty .lbl span::after { display: none; }
+  .abilities { gap: 8px; }
+  .ability { width: 50px; height: 50px; }
+  .ability b { font-size: 12px; }
+  #burrowHud .hint, #live ol, #feed { display: none; }
+  #live { width: auto; padding: 5px 8px; top: 8px; right: 8px; }
+  #live .head { margin: 0; }
+  #live .head span:first-child { display: none; }
+  #coach { top: 52px; left: 8px; max-width: 40vw; }
+  #moment { max-width: 94vw; white-space: normal; width: 100%; }
+  #moment .big, #moment.eaten .big { font-size: clamp(24px, 5vw, 38px); }
+  #moment .sub, #moment.eaten .sub { font-size: 14px; }
+  #top { width: 100%; }
+  #roundInfo { font-size: 11px; letter-spacing: 0.1em; }
+  #banner { font-size: 13px; white-space: normal; }
+}
+@media (max-width: 620px) {
+  #minimap { top: 8px; bottom: auto; width: 88px; height: 88px; }
+  #bottomLeft { top: 8px; bottom: auto; }
+  .chip { padding: 6px 8px; font-size: 11px; }
+  #live { top: 100px; }
+  #top { top: 8px; width: calc(100% - 190px); grid-template-columns: minmax(0, 1fr); }
+  #timer { font-size: 26px; min-height: 26px; }
+  #roundInfo { font-size: 10px; }
+  #counter { padding: 3px 6px; gap: 4px; font-size: 10px; }
+  #counter b { font-size: 13px; }
+  #banner, #lastLight { width: 86vw; font-size: 12px; padding: 3px 6px; }
+  #skimHud { flex-direction: column; align-items: center; }
+  .gauges { width: min(90vw, 340px); grid-template-columns: 1fr 1fr; gap: 14px; }
+  #burrowHud .pack { width: 120px; }
+  #coach { top: auto; bottom: 126px; max-width: calc(100vw - 16px); padding: 10px; }
+  #coach ol, #coach p { font-size: 12px; }
+  #stats { bottom: 154px; }
+}
+@media (max-height: 520px) {
+  #roundInfo, #moment .kicker, #coach, #live, #stats { display: none; }
+  #timer { font-size: 24px; min-height: 24px; }
+  #top { top: 5px; }
+  #moment { top: 30%; }
+  #moment .big, #moment.eaten .big { font-size: 23px; margin: 0 0 4px; }
+  #moment .sub { font-size: 12px; }
+  #burrowHud .ability { width: 65px; height: 65px; }
+}
+@media (pointer: coarse) {
+  .ability kbd { display: none; }
+  .ability { touch-action: manipulation; }
+}
