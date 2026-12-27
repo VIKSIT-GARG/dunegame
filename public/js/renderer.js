@@ -205,7 +205,7 @@ const PAN_S = { value: new Array(MAX_PANS).fill(1) };
 const CRACK = { value: 0 };
 const PAN_GLSL = `
   uniform float uCrack;
-  varying float vS;
+  varying float vS; varying vec2 vPan;
   float pH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   vec2 pH2(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
   // distance to the nearest voronoi cell border (crack lines)
@@ -235,6 +235,20 @@ const PAN_GLSL = `
     c = mix(c, c * 0.35 + vec3(0.03, 0.02, 0.02), band * uCrack * 0.7);   // crazed, dull glass
     c += vec3(5.0, 1.3, 0.3) * line * uCrack * (0.7 + 0.3 * sin(uTime * 3.0 + wp.x * 0.05));
     return c;
+  }
+  // Amber light breaks into short streaks on the cobalt glass. Reuse
+  // the existing surface normal and wake instead of sampling another map.
+  vec3 panSunset(vec3 c, float e, vec2 slope) {
+    vec2 p = vPan / vS;
+    float h = p.y - 0.22 * p.x + slope.y * 0.09;
+    float band = 1.0 - smoothstep(0.0, 0.45, abs(h - 0.12));
+    float beam = 1.0 - smoothstep(0.0, 0.44, abs(p.x + 0.32 + slope.x * 0.15));
+    float streak = smoothstep(0.65, 1.0, sin(h * 178.0 + slope.x * 4.0));
+    vec3 tint = vec3(0.0, 0.036, 0.074) * (1.0 + p.y);
+    tint += vec3(0.17, 0.052, 0.018) * band;
+    tint += vec3(0.78, 0.34, 0.09) * beam * beam * band * (0.32 + streak);
+    float shore = smoothstep(0.45, 0.94, e);
+    return c + (tint + vec3(0.0, 0.12, 0.13) * shore * shore) * (1.0 - uCrack);
   }
   vec3 panBlind(vec3 c, float e, vec3 wp) {
     if (uBlind <= 0.001) return c;
@@ -1148,7 +1162,7 @@ export class Renderer {
       for (let i = 0; i < edge.length; i++) edge[i] = Math.hypot(c.attributes.position.getX(i), c.attributes.position.getY(i)) / p.r;
       c.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
       c.setAttribute('aPan', new THREE.BufferAttribute(new Float32Array(edge.length).fill(Math.min(pi, MAX_PANS - 1)), 1));
-      c.deleteAttribute('uv'); c.deleteAttribute('normal');
+      c.deleteAttribute('normal');
       c.translate(p.x, -p.y, 0);
       return c;
     });
@@ -1160,8 +1174,8 @@ export class Renderer {
       this.glassCheap = new THREE.Mesh(panGeo.clone(), new THREE.ShaderMaterial({
         uniforms: { tNormal: { value: this.tex.glass }, uTime: this.glassTime, uWake: { value: this.wakeData },
           uBlind: BLIND, uRip: RIPPLES, uPanS: PAN_S, uCrack: CRACK, uMe: ME, uMeFx: MEFX, uTrem: TREM, uBody: BODY },
-        vertexShader: `attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}]; varying vec3 vWorld; varying float vEdge; varying float vS;
-          void main(){ vEdge = aEdge; vS = uPanS[int(aPan + 0.5)]; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+        vertexShader: `attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}]; varying vec3 vWorld; varying float vEdge; varying float vS; varying vec2 vPan;
+          void main(){ vPan = uv * 2.0 - 1.0; vEdge = aEdge; vS = uPanS[int(aPan + 0.5)]; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
         fragmentShader: `uniform sampler2D tNormal; varying vec3 vWorld; varying float vEdge;
           ${WAKE_GLSL}
           ${RIPPLE_GLSL}
@@ -1177,6 +1191,7 @@ export class Renderer {
             // wake crests catch the low sun as thin ember lines
             vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
             c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
+            c = panSunset(c, e, n.xy + wk * 2.0);
             float rim = smoothstep(0.93, 1.0, e);
             c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);
             c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, e) * (1.0 - rim) * 0.25;
@@ -1198,8 +1213,8 @@ export class Renderer {
             uShimmer: { value: 0 }, uBlind: { value: 0 }, uRip: { value: null }, uPanS: { value: null }, uCrack: { value: 0 },
             uMe: { value: null }, uMeFx: { value: null }, uTrem: { value: null }, uBody: { value: null } },
           vertexShader: `uniform mat4 textureMatrix; attribute float aEdge; attribute float aPan; uniform float uPanS[${MAX_PANS}];
-            varying vec4 vUv; varying vec3 vWorld; varying float vEdge; varying float vS;
-            void main(){ vUv = textureMatrix * vec4(position, 1.0); vEdge = aEdge; vS = uPanS[int(aPan + 0.5)];
+            varying vec4 vUv; varying vec3 vWorld; varying float vEdge; varying float vS; varying vec2 vPan;
+            void main(){ vUv = textureMatrix * vec4(position, 1.0); vPan = uv * 2.0 - 1.0; vEdge = aEdge; vS = uPanS[int(aPan + 0.5)];
               vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz;
               gl_Position = projectionMatrix * viewMatrix * w; }`,
           fragmentShader: `uniform vec3 color; uniform sampler2D tDiffuse, tNormal, tMirrorDepth;
@@ -1249,6 +1264,7 @@ export class Renderer {
               vec3 c = (base + refl * fres * vec3(0.42, 0.6, 0.68)) * color;
               // wake crests catch the low sun as thin ember lines
               c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
+              c = panSunset(c, e, n.xy + wk * 2.0);
               float rim = smoothstep(0.93, 1.0, e);
               c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);               // hot fused rim (blooms a little)
               c += vec3(0.25, 0.9, 1.1) * smoothstep(0.86, 0.95, e) * (1.0 - rim) * 0.25;
