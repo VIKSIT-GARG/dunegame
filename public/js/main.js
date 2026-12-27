@@ -366,10 +366,11 @@ function onEvent(ev, m) {
   const now = performance.now() / 1000;
   switch (ev.k) {
     case 'warn': {
-      R('warn', ev.x, ev.y);
-      G.warns.push({ id: ev.id, x: ev.x, y: ev.y, t: now });
+      const duration = ev.duration || SIM.K.ERUPT_WINDUP;
+      R('warn', ev.x, ev.y, duration);
+      G.warns.push({ duration, id: ev.id, x: ev.x, y: ev.y, t: now });
       const d = distTo(ev.x, ev.y), p = ev.id === myId ? 0.8 : fall(d, 1100);
-      if (p > 0.05) { sfx.warn(p, panOf(ev.x)); R('shake', 4 * p); }
+      if (p > 0.05 && !(ev.id === myId && net.strike)) { sfx.warn(p, panOf(ev.x)); R('shake', 4 * p); }
       if (G.role === 0 && d < 260 && ev.id !== myId) banner(m.me?.flares ? 'Strike incoming! Dash or flare!' : 'Strike incoming! Get clear!', 'hot', 0.8);
       return;
     }
@@ -655,10 +656,7 @@ function updateHud() {
     setCharges($('abThump'), thumpers, hunt);
   }
   if (showBurrow) {
-    const st = me.stun || 0;
-    setCooldown($('abErupt'), Math.max(me.ecd || 0, st), RULES.ERUPT_CD, false);
-    $('abErupt').classList.toggle('stunned', st > 0);
-    $('abErupt').querySelector('b').textContent = (me.windup || 0) > 0 ? 'Rising' : st > 0 ? 'Stuck' : 'Erupt';
+    updateErupt(me);
     const pack = s.bw | 0;
     $('packN').textContent = pack;
     $('packTxt').textContent = pack <= 1 ? 'alone in the dark' : `hunting as a pack of ${pack}`;
@@ -685,6 +683,15 @@ function setFuel(fuel) {
     if (lvl > G.lowWarned) { sfx.lowFuel(); if (lvl === 1) banner('Fuel low. Follow the gold diamond.', 'hot', 2.2); if (lvl === 3) banner('Out of fuel. You are crawling.', 'hot', 2.5); }
     G.lowWarned = lvl ? Math.max(G.lowWarned, lvl) : 0;
   }
+}
+function updateErupt(me) {
+  const btn = $('abErupt'), rising = !!(net.strike || me.windup);
+  const cd = Math.max(me.ecd || 0, me.stun || 0);
+  setCooldown(btn, cd, RULES.ERUPT_CD, false);
+  btn.classList.toggle('rising', rising);
+  btn.classList.toggle('stunned', !rising && me.stun > 0);
+  btn.querySelector('b').textContent = rising ? 'Rising' : me.stun > 0 ? 'Stuck'
+    : cd > 0 ? (Math.ceil(cd * 10) / 10).toFixed(1) + 's' : 'Erupt';
 }
 function setCooldown(btn, cd, max, blocked) {
   const f = max > 0 ? Math.max(0, Math.min(1, cd / max)) : 0;
@@ -833,6 +840,11 @@ let brakeKey = false, brakePointer = false, mouseDown = false, spaceDown = false
 // The first press fires immediately. A second press can teleport even
 // during dash cooldown. Never wait out the double-tap window to move.
 let dashUntil = 0;
+function pressErupt() {
+  if (!burrowing() || !net.eruptReady || !net.pred || current !== 'game' || document.hidden) return;
+  input.erupt = true;
+  pumpInput();
+}
 function pressDash(e) {
   if (run ? run.ticks < 0 || run.done : !net.pred || burrowing()) return;
   // Use when the finger landed, even if rendering delayed dispatch.
@@ -879,8 +891,8 @@ function point(e) {
 }
 $('game').addEventListener('mousemove', point);
 $('game').addEventListener('mousedown', e => {
-  if (e.button === 2) { if (burrowing()) input.erupt = true; else pressDash(e); }
-  else { mouseDown = true; if (burrowing()) input.erupt = true; }
+  if (e.button === 2) { if (burrowing()) pressErupt(); else pressDash(e); }
+  else { mouseDown = true; if (burrowing()) pressErupt(); }
 });
 $('game').addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mouseup', e => { if (e.button !== 2) mouseDown = false; });
@@ -893,13 +905,13 @@ addEventListener('keydown', e => {
   if (run && e.code === 'Tab') { e.preventDefault(); return; }
   if (e.code === 'KeyX') brakeKey = true;
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
-  if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
+  if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) pressErupt(); }
   if (e.repeat) return;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') pressDash(e);
   if (e.code === 'KeyG') glide();
   if (e.code === 'KeyF') input.flare = true;
   if (e.code === 'KeyQ') input.thump = true;
-  if (e.code === 'KeyE' && burrowing()) input.erupt = true;
+  if (e.code === 'KeyE' && burrowing()) pressErupt();
 });
 addEventListener('keyup', e => {
   if (e.code === 'KeyX') brakeKey = false;
@@ -924,7 +936,7 @@ function onAbility(id, apply) {
 onAbility('abDash', pressDash);
 onAbility('abFlare', () => input.flare = true);
 onAbility('abThump', () => input.thump = true);
-onAbility('abErupt', () => input.erupt = true);
+onAbility('abErupt', pressErupt);
 setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
 // Tap to point, or drag from a floating thumbstick. A second finger boosts
 // without changing the first finger's course, even when fingers lift out of order.
@@ -933,7 +945,7 @@ const touch = e => {
   if (e.cancelable) e.preventDefault();
   const fingers = [...e.targetTouches];
   touchBoost = fingers.length >= 2;
-  if (e.type === 'touchstart' && fingers.length === 2 && burrowing()) input.erupt = true;
+  if (e.type === 'touchstart' && fingers.length === 2 && burrowing()) pressErupt();
   if (e.type === 'touchstart' && fingers.length === 1) {
     const f = fingers[0];
     stick = { id: f.identifier, x: f.clientX, y: f.clientY, dx: 0, dy: 0 };
@@ -969,6 +981,11 @@ function pumpInput() {
     if (inp.jump) showJump(inp.jump);
     else if (inp.w && net.pred.blinks) banner('No room to teleport. Turn away from the edge.', 'cool', 1.2);
     send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, brake: inp.brake, d: inp.d, w: inp.w, f: inp.f, h: inp.h, e: inp.e });
+    if (inp.pe) {
+      updateErupt(net.me);
+      sfx.warn(0.8, 0);
+      R('shake', 3.2);
+    }
   }
 }
 setInterval(pumpInput, 1000 / (2 * SIM.K.TICK_RATE));
@@ -1072,7 +1089,7 @@ function drawCourse(w, h, now) {
     rctx.strokeStyle = '#ff553a'; rctx.lineWidth = 3;
     rctx.beginPath(); rctx.arc(0, 0, r, 0, Math.PI * 2); rctx.stroke();
     rctx.strokeStyle = '#ffe9a9';
-    rctx.beginPath(); rctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.max(0, 1 - (now - q.t) / 0.44)); rctx.stroke();
+    rctx.beginPath(); rctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.max(0, 1 - (now - q.t) / q.duration)); rctx.stroke();
     rctx.restore();
   }
 }
@@ -1252,7 +1269,7 @@ function frame(now) {
       }
       const worm = wormSense(players);
       safeRender(dt, { players, sand: G.sand.frame(tsec), shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, recentRipples: G.ripples, rippleTick: G.rpTick, follow,
-        tremors: worm.tremors, eruptR: RULES.ERUPT_R, inRange: worm.inRange, windup: (latest && latest.me && latest.me.windup) || 0 });
+        tremors: worm.tremors, eruptR: RULES.ERUPT_R, inRange: worm.inRange, windup: net.windup(tsec) });
       drawRadar(tsec);
       drawMinimap(players, tsec);
       // blinded countdown

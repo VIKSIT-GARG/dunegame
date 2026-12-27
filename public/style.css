@@ -210,7 +210,10 @@ dialog form { margin-top: 16px; }
 .ability.big b { font-size: 21px; letter-spacing: 0.04em; }
 .ability.big.ready { box-shadow: 0 0 0 1px rgba(224,87,59,0.8), 0 0 28px rgba(224,87,59,0.45); }
 .ability.big.ready b { color: #ffd0a8; }
-.ability.stunned b { color: var(--rust); }
+#abErupt.cooling b { opacity: 1; font-variant-numeric: tabular-nums; }
+#abErupt.rising { background: #9e321a; box-shadow: 0 0 24px #ff733780; }
+#abErupt.rising b { color: #fff6d7; }
+.ability.stunned b { color: #ffa581; }
 
 #burrowHud { align-items: center; }
 #burrowHud .pack, #burrowHud .hint { width: 200px; padding: 10px 14px; border-radius: 14px; background: rgba(12, 10, 22, 0.72); border: 1px solid rgba(224,87,59,0.28); }

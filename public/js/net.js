@@ -5,7 +5,7 @@ const DT = 1 / SIM.K.TICK_RATE;
 const INTERP_DELAY = 0.1;      // seconds behind the newest snapshot that remote players are drawn
 // server rule constants the prediction needs (docs/hunger-spec.md)
 const DASH_COST = SIM.K.DASH_COST;
-const ERUPT_WINDUP = 0.44;   // keep in step with C.ERUPT_WINDUP in src/game.js
+const ERUPT_WINDUP = SIM.K.ERUPT_WINDUP;
 
 const lerpAngle = (a, b, t) => {
   let d = b - a;
@@ -36,6 +36,7 @@ export class Net {
     this.ping = 0;
     this.dashReady = false;
     this.eruptReady = false;
+    this.strike = null;
     this.boosting = false;
     this.fresh = new Map();    // id -> tick the row (re)appeared at: never interpolate from before it
   }
@@ -86,6 +87,10 @@ export class Net {
     const prevRole = this.me ? this.me.role : null;
     this.me = me;
     this.role = me.role | 0;
+    // Only predict the windup. Acknowledgement, interruption and hit
+    // resolution always come from the server.
+    if (!me.alive || me.role !== 1 || ph !== 'hunt' || me.ecd > 0 ||
+        (this.strike && me.ack >= this.strike.seq && !me.windup)) this.strike = null;
     if (!me.alive || (ph !== 'hunt' && ph !== 'drop')) {
       this.pred = this.lastUpdate = null;
       this.pending.length = this.acc = 0;
@@ -100,9 +105,11 @@ export class Net {
     // drop acknowledged inputs, then replay the rest on top of the server state
     while (this.pending.length && this.pending[0].s <= me.ack) this.pending.shift();
     for (const inp of this.pending) {
+      // The server pins the strike location even while draining a backlog.
+      if (auth.role === 1 && me.windup > 0) break;
       if (inp.w) SIM.blink(auth, inp.a, this.simMap || this.map);
       if (inp.pd && auth.role === 0) SIM.launchDash(auth, inp.a);
-      if (inp.pe && auth.role === 1) auth.stun = Math.max(auth.stun, ERUPT_WINDUP);
+      if (inp.pe && auth.role === 1 && !me.ecd) auth.stun = Math.max(auth.stun, ERUPT_WINDUP);
       SIM.stepPlayer(auth, inp, DT, this.simMap || this.map);
     }
     const hunting = ph === 'hunt';
@@ -120,15 +127,19 @@ export class Net {
   // Pressed flags (dash, flare, thumper, erupt) stay latched in `input` until a step carries them,
   // so a tap between two steps is never lost. Returns the inputs to send this frame.
   update(now, input) {
-    if (this.lastUpdate === null || now <= this.lastUpdate) return [];
+    const urgent = input.erupt && this.eruptReady && this.pred?.role === 1;
+    if (this.lastUpdate === null || now < this.lastUpdate || (now === this.lastUpdate && !urgent)) return [];
     const dt = now - this.lastUpdate;
     this.lastUpdate = now;
     const out = [];
     // The timer and renderer share one monotonic clock. Beyond four missed
     // ticks the server already glides on the last input (e.g. a background tab).
     this.acc += Math.min(dt, DT * 4);
-    while (this.acc + 1e-9 >= DT) {
-      this.acc = Math.max(0, this.acc - DT);
+    // Borrow the next tick on press. Its time is paid back before the next
+    // movement packet, preserving the 30 Hz simulation and sequence numbers.
+    while (this.acc + 1e-9 >= DT || (urgent && !out.length)) {
+      this.acc -= DT;
+      if (Math.abs(this.acc) < 1e-9) this.acc = 0;
       const inp = { s: ++this.seq, a: input.a, b: !!input.b, brake: !!input.brake, d: !!input.dash && !input.blink, w: !!input.blink, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
       input.dash = input.blink = input.flare = input.thump = input.erupt = false;
       if (inp.w) {
@@ -142,7 +153,13 @@ export class Net {
         SIM.launchDash(this.pred, inp.a);
         this.dashReady = false; inp.pd = true;
       }
-      if (inp.e && this.eruptReady) { this.pred.stun = Math.max(this.pred.stun, ERUPT_WINDUP); this.eruptReady = false; inp.pe = true; }
+      if (inp.e && this.eruptReady) {
+        this.strike = { seq: inp.s, start: now };
+        this.pred.stun = Math.max(this.pred.stun, ERUPT_WINDUP);
+        this.eruptReady = false;
+        inp.pe = true;
+      }
+      if (this.strike) this.pred.stun = Math.max(this.pred.stun, DT);
       const r = SIM.stepPlayer(this.pred, inp, DT, this.simMap || this.map);
       this.boosting = !!r.boosting;
       this.pending.push(inp);
@@ -153,6 +170,13 @@ export class Net {
     const k = Math.exp(-dt * 12);
     this.err.x *= k; this.err.y *= k;
     return out;
+  }
+
+  windup(now) {
+    if (!this.strike) return this.me?.windup || 0;
+    // Keep the ring closed until confirmation, even on a slow connection.
+    return Math.max(0.001, Math.min(this.me?.windup || ERUPT_WINDUP,
+      ERUPT_WINDUP - (now - this.strike.start)));
   }
 
   // ---- interpolated view of every visible player for rendering
@@ -196,12 +220,16 @@ export class Net {
     // Preview the fraction of the upcoming tick using current controls. Never
     // mutate the replay base or consume a latched ability from the render path.
     const next = { ...this.pred };
-    if (input && this.acc > 0) SIM.stepPlayer(next, input, DT, this.simMap || this.map);
-    const f = this.acc / DT;
+    if (input && !this.strike && this.acc > 0) SIM.stepPlayer(next, input, DT, this.simMap || this.map);
+    const f = Math.max(0, this.acc / DT);
     p.x = this.pred.x + (next.x - this.pred.x) * f + this.err.x;
     p.y = this.pred.y + (next.y - this.pred.y) * f + this.err.y;
     p.a = lerpAngle(this.pred.angle, next.angle, f);
     p.role = this.pred.role;
+    if (p.role === 1) {
+      const flags = this.snaps.at(-1)?.players.get(this.myId)?.[5] || 0;
+      p.flags = this.strike ? flags | 12 : flags;
+    }
     if (p.role === 0) p.flags = (p.flags & ~3) | (this.pred.dashT > 0 ? 1 : 0) | (this.boosting ? 2 : 0);
   }
 }
