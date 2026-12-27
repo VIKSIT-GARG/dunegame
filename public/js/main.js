@@ -30,7 +30,7 @@ const prefs = {
 const save = (k, v) => localStorage.setItem('ss_' + k, String(v));
 setVolume(prefs.volume);
 
-// ---------- renderer, with a live demo world behind the menu
+// ---------- renderer, with a live demo world behind the lobby
 let renderer, lite, webgl;
 function selectGraphics(quality) {
   if (quality !== 'lite') {
@@ -1259,8 +1259,8 @@ function frame(now) {
       const bl = G.blindUntil - tsec;
       $('blindOut').classList.toggle('hidden', !(bl > 0 && G.role === 1));
       if (bl > 0) { $('blindT').textContent = bl.toFixed(1); $('blindOut').style.opacity = Math.min(1, bl / RULES.FLARE_BLIND * 1.2).toFixed(2); }
-    } else {
-      // menu and lobby: slow cinematic drift over the dunes
+    } else if (current !== 'menu') {
+      // The opaque hangar covers the world. Only render the lobby flyover.
       safeRender(dt, { players: [], shards: emptyMap, state: null, myId: null, myRole: 0, roster, ripples: noRipples, rippleTick: 0, cinematic: true });
     }
     // Use wall time even on a struggling GPU. Reallocating render targets

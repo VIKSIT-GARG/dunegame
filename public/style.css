@@ -414,23 +414,57 @@ dialog form { margin-top: 16px; }
 }
 
 /* Selected hull */
-#menu { background: linear-gradient(90deg,#131224ef 0%,#151326dc 65%,transparent); }
+#menu { background: none; isolation: isolate; }
+#menu::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(90deg, #100e20fa, #170f22e8 310px, transparent max(54vw, 570px)),
+    linear-gradient(0deg, #140c24af, transparent 38%), #181026 url(/dusk.webp) 64% center / cover;
+}
+#menu .wordmark { text-transform: uppercase; font-weight: 900; letter-spacing: -.055em; }
+#menu .wordmark span:first-child { font-size: .3em; letter-spacing: .56em; margin: 0 0 .55em .1em; }
+#menu .wordmark span:last-child { width: fit-content; }
+#menu .secondary { background-color: #191528b5; }
+#menu .primary { background: linear-gradient(115deg,#ffc27a,#ff813b 72%); }
+#playNow::after { content: "»"; position: absolute; right: 18px; top: 50%; transform: translateY(-55%); font-size: 32px; }
+#playNow { position: relative; padding-right: 45px; }
+#menu .swatches button[aria-checked=true] { outline: 1px solid white; outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  #craft { animation: cruise 6s ease-in-out infinite alternate; }
+  @keyframes cruise { from { transform: translateY(-1%); } to { transform: translateY(1%); } }
+}
 #hullPerk { color: var(--glass); font-weight: 600; }
 #hangar {
-  position: fixed; left: 420px; right: 0; top: 48%; transform: translateY(-50%);
+  position: fixed; left: 420px; right: 0; top: 55%; transform: translateY(-50%);
   display: grid; justify-items: center; pointer-events: none;
 }
-#craft { width: min(100%, 830px, 106vh); overflow: visible; }
+#craft { width: min(90%, 750px, 88vh); overflow: visible; }
 #craft .ship { filter: drop-shadow(-8px 18px 10px #180e29aa); }
 #craft:not([data-hull="0"]) .dart, #craft:not([data-hull="1"]) .manta, #craft:not([data-hull="2"]) .needle { display: none; }
 .shipName { text-align: center; text-shadow: 0 2px 12px #170e28; }
 .shipName span { display: block; text-transform: uppercase; font-size: 12px; letter-spacing: .24em; font-weight: 700; }
 .shipName strong { font: 700 48px/1.1 var(--condensed); }
 @media (max-width: 800px) {
-  #hangar { display: none; }
-  #menu { background: #151326e0; }
+  #menu::before {
+    background: linear-gradient(180deg, #130d2540, #140f23e8 32%, #130f22eb),
+      #171127 url(/dusk.webp) 76% top / auto max(50vh, 375px) no-repeat;
+  }
+  #menu .wordmark { font-size: clamp(34px, 10vw, 54px); }
+  #hangar { position: absolute; left: 58%; top: 6px; transform: none; }
+  #craft { width: min(94%, 134px); }
+  .shipName { display: none; }
+  #menu .tagline { margin-top: 20px; font-size: 14px; text-shadow: 0 1px 4px #100921; }
+  #menu .field > span { color: var(--bone); }
+  #menu #hullPerk { color: var(--glass); }
+  #menu #name { background: #130c20bc; }
 }
 @media (max-width: 390px) {
   .wordmark { font-size: 52px; }
   #menu { gap: 10px; }
+}
+/* Auto margins center the controls only when they fit, leaving short screens scrollable. */
+#menu .wordmark { margin-top: auto; }
+#menu .menuLinks { margin-bottom: auto; }
+@media (max-width: 800px) {
+  #menu .wordmark { margin-top: 0; }
+  #menu .tagline { margin-top: max(20px, 3vh); }
 }
