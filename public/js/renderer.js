@@ -4,12 +4,12 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { DualBloomPass } from './bloom.js';
 import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { makeSand, makeRock, makeHull, makeGlassNormal, makeGlow } from './textures.js';
+import { makeLensDirt, makeSand, makeRock, makeHull, makeGlassNormal, makeGlow } from './textures.js';
 
 // ---------------------------------------------------------------- noise helpers
 function hash(x, y, z = 0) {
@@ -152,10 +152,10 @@ const WAKE_GLSL = `
   }`;
 
 export const PRESETS = {
-  low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: false, lightEvery: 0, terrainShadow: false, pebbles: 0.35, glint: 0, tex: 512 },
-  medium: { pr: 1.0,  shadow: 1024, mirror: 0,    vol: 18, volScale: 0.25, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 0.7,  glint: 1, tex: 512 },
-  high:   { pr: 1.0,  shadow: 1536, mirror: 0.35, vol: 26, volScale: 0.35, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 1,    glint: 1, tex: 512 },
-  ultra:  { pr: 1.5,  shadow: 2048, mirror: 0.5,  vol: 40, volScale: 0.5,  bloom: true,  lightEvery: 1, terrainShadow: true,  pebbles: 1,    glint: 1, tex: 1024 },
+  low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: 3, dirt: 0, lightEvery: 0, terrainShadow: false, pebbles: 0.35, glint: 0, tex: 512 },
+  medium: { pr: 1.0,  shadow: 1024, mirror: 0,    vol: 18, volScale: 0.25, bloom: 5, dirt: 0,  lightEvery: 2, terrainShadow: false, pebbles: 0.7,  glint: 1, tex: 512 },
+  high:   { pr: 1.0,  shadow: 1536, mirror: 0.35, vol: 26, volScale: 0.35, bloom: 6, dirt: 2.2,  lightEvery: 2, terrainShadow: false, pebbles: 1,    glint: 1, tex: 512 },
+  ultra:  { pr: 1.5,  shadow: 2048, mirror: 0.5,  vol: 40, volScale: 0.5,  bloom: 7, dirt: 2.6,  lightEvery: 1, terrainShadow: true,  pebbles: 1,    glint: 1, tex: 1024 },
 };
 
 // ================================================================ Renderer
@@ -328,7 +328,7 @@ export class Renderer {
     // ShaderPass clones its uniforms (render-target textures can't be cloned), so assign after
     this.compositePass.uniforms.tScene.value = this.sceneRT.texture;
     this.compositePass.uniforms.tVol.value = this.volRT.texture;
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.85, 0.55, 1.15);
+    this.bloomPass = new DualBloomPass({ strength: 0.55, threshold: 1.05, knee: 0.7, levels: 6, dirt: makeLensDirt(256), dirtAmount: 0 });
     this.gradePass = new ShaderPass({
       uniforms: {
         tDiffuse: { value: null }, uExposure: { value: 1.0 }, uContrast: { value: 1.08 }, uSat: { value: 1.12 },
@@ -374,7 +374,10 @@ export class Renderer {
     this.volMat.uniforms.uSteps.value = P.vol;
     this.compositePass.uniforms.uVolOn.value = P.vol > 0 ? 1 : 0;
     this.compositePass.uniforms.uFogOn.value = P.vol > 0 ? 0 : 1;
-    this.bloomPass.enabled = P.bloom;
+    this.bloomPass.enabled = P.bloom > 0;
+    this.bloomPass.levels = P.bloom;
+    this.bloomPass.combine.uniforms.uDirt.value = P.dirt;
+    this.bloomPass.strength = P.bloom >= 6 ? 0.55 : 0.5;
     const shadowOn = P.shadow > 0;
     this.sun.castShadow = shadowOn;
     if (shadowOn) {
@@ -442,7 +445,7 @@ export class Renderer {
     this.volRT.setSize(Math.max(1, Math.floor(W * vs)), Math.max(1, Math.floor(H * vs)));
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
-    this.bloomPass.setSize(Math.floor(W / 2), Math.floor(H / 2));
+    this.bloomPass.setSize(Math.floor(W), Math.floor(H));
     if (this.reflector && this.P.mirror) this.reflector.getRenderTarget().setSize(Math.max(64, Math.floor(W * this.P.mirror)), Math.max(64, Math.floor(H * this.P.mirror)));
   }
 
@@ -450,6 +453,8 @@ export class Renderer {
   makeShared() {
     const t = this.tex;
     this.wind = { value: 0 };
+    this.flareCol = new THREE.Color(2.2, 5, 6);
+    this.flareBig = new THREE.Color(6, 2.6, 5);
     this.glassTime = { value: 0 };
     this.wakeData = Array.from({ length: 8 }, () => new THREE.Vector4());
     this.glintUniform = { value: 1 };
@@ -466,6 +471,8 @@ export class Renderer {
       mound: new THREE.MeshStandardMaterial({ roughness: 1, color: 0xc0884f }),
       maw: new THREE.MeshBasicMaterial({ vertexColors: true }),
       exhaust: new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.4, 0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+      // dashing plumes run white-hot so the bloom flares around them
+      exhaustDash: new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 8, 4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       shield: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 1.2, 1.6), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }),
       canopy: new THREE.MeshStandardMaterial({ color: 0x0a1a22, roughness: 0.04, metalness: 0.2, envMapIntensity: 2.5, emissive: 0x0a3040, emissiveIntensity: 0.6 }),
     };
@@ -1169,6 +1176,7 @@ export class Renderer {
         // stretch the merged plumes from the nozzle plane (x = -0.76), not from the hull centre
         const S = (s.dash ? 2.6 : 1.2) + Math.random() * 0.9, w = s.dash ? 1.4 : 1;
         pl.visible = hot; pl.scale.set(S, w, 1); pl.position.set(0.76 * (S - 1), 0.24 * (1 - w), 0);
+        pl.material = s.dash ? this.mat.exhaustDash : this.mat.exhaust;
       }
       s.shield.visible = !!s.prot;
       if (s.prot) this.mat.shield.opacity = 0.12 + 0.08 * Math.sin(T * 10);
@@ -1202,13 +1210,37 @@ export class Renderer {
 
     // ---- shards
     let n = 0;
+    // pickup flares: a visible shard that vanished next to a skimmer was just collected
+    const vis = this.shardVis || (this.shardVis = new Map()), prevVis = this.shardPrev || (this.shardPrev = new Map());
+    if (shards && prevVis.size) {
+      let flares = 0;
+      for (const [id, sh] of prevVis) {
+        if (shards.has(id) || flares >= 10) continue;
+        for (const s of this.players.values()) {
+          if ((s.x - sh[0]) ** 2 + (s.z - sh[1]) ** 2 < 140 * 140) {
+            const big = sh[2] >= 5;
+            this.ring(sh[0], sh[1], big ? 60 : 38, big ? '#ffd0f4' : '#c8faff', 0.4, 0.14);
+            const fy = (onGlassAt(sh[0], sh[1]) ? 0.6 : this.cachedHeight(sh[0], sh[1])) + 12;
+            for (let k = 0; k < (big ? 14 : 7); k++) {
+              const a = Math.random() * 6.28, v = 60 + Math.random() * 90;
+              this.spawnParticle(sh[0], fy, sh[1], Math.cos(a) * v, 140 + Math.random() * 120, Math.sin(a) * v, 0.5, big ? 8 : 6, big ? this.flareBig : this.flareCol);
+              this.particles[this.particles.length - 1].floor = fy - 14;
+            }
+            flares++;
+            break;
+          }
+        }
+      }
+    }
+    vis.clear();
     if (shards) {
       const C = this.shardCols;
       const cam = this.camTarget;
-      for (const sh of shards.values()) {
+      for (const [shardId, sh] of shards) {
         if (n >= 2000) break;
         const x = sh[0], z = sh[1], v = sh[2];
         if (Math.abs(x - cam.x) > 1500 || Math.abs(z - cam.z) > 1300) continue;   // off screen
+        vis.set(shardId, sh);
         const sz = v >= 5 ? 9 : v >= 2 ? 7 : 5;
         const ph = (x * 0.037 + z * 0.051) % 6.28;
         const gy = onGlassAt(x, z) ? 0.6 : this.cachedHeight(x, z);
@@ -1226,6 +1258,7 @@ export class Renderer {
         n++;
       }
     }
+    this.shardVis = prevVis; this.shardPrev = vis;   // swap: this frame's visible set becomes "previous"
     this.shards.count = this.shardPools.count = n;
     this.shards.instanceMatrix.needsUpdate = this.shardPools.instanceMatrix.needsUpdate = true;
     if (this.shards.instanceColor) this.shards.instanceColor.needsUpdate = true;
@@ -1394,6 +1427,9 @@ export class Renderer {
       this.relic.rotation.set(0.3, T * 1.2, 0);
       this.relicBeam.position.set(rel[0], gy, rel[1]);
       this.relicBeam.material.opacity = 0.35 + 0.15 * Math.sin(T * 4);
+      // a heartbeat: the gold ring surges every ~2 s and the bloom swells with it
+      const beat = Math.pow(Math.max(0, Math.sin(T * 3.1)), 12);
+      this.relic.children[1].material.color.setRGB(3, 2, 0.6).multiplyScalar(1 + beat * 2.5);
     }
     this.relicBeam.visible = this.relic.visible;
     // meteor impact markers
