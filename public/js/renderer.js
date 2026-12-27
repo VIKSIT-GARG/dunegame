@@ -1376,6 +1376,21 @@ export class Renderer {
         crystals.push({ x: p.x + Math.cos(a) * d, z: p.y + Math.sin(a) * d, a, s: 3 + R() * 9, ry: R() * 6, t: R() });
       }
     }
+    // Separate seed keeps the surrounding rocks and vegetation fixed across tiers.
+    const scatter = rng(map.seed ^ 0xa421);
+    const roots = crystals.length;
+    for (let i = 0; i < roots; i++) {
+      const root = crystals[i];
+      for (let j = 0; j < 3; j++) {
+        const a = root.a + (scatter() - 0.5) * Math.PI;
+        const d = root.s * (0.42 + scatter() * 0.85);
+        const s = root.s * (0.25 + scatter() * 0.48);
+        if (scatter() < this.P.pebbles) {
+          crystals.push({ x: root.x + Math.cos(a) * d, z: root.z + Math.sin(a) * d,
+            a, s, ry: a + j, t: root.t });
+        }
+      }
+    }
     const crystalBase = new THREE.Color(1, 1, 1);
     chunked(new THREE.OctahedronGeometry(1, 0).scale(0.35, 1.6, 0.35), this.mat.crystal, crystals, (m, i, c) => {
       setM(m, i, c.x, this.heightAt(c.x, c.z), c.z, c.s, c.s, c.s, c.ry, Math.sin(c.a) * 0.5, -Math.cos(c.a) * 0.5);
