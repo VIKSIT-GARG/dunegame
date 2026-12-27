@@ -98,7 +98,7 @@ function showInvite() {
   $('partyInvite').classList.toggle('hidden', !invitedTo);
   $('inviteCode').textContent = invitedTo || '';
   $('party').firstChild.textContent = invitedTo ? 'Join party' : 'Party';
-  $('party').querySelector('small').textContent = invitedTo ? 'Your friends are waiting in the lobby.' : 'Make a private lobby for friends. You choose the rules.';
+  $('party').querySelector('small').textContent = invitedTo ? 'Your friends are waiting in the lobby.' : 'Invite friends and set your own rules.';
 }
 showInvite();
 const myName = () => { const n = $('name').value.trim() || 'Skimmer'; save('name', n); return n; };
@@ -368,7 +368,7 @@ function onEvent(ev, m) {
       G.warns.push({ id: ev.id, x: ev.x, y: ev.y, t: now });
       const d = distTo(ev.x, ev.y), p = ev.id === myId ? 0.8 : fall(d, 1100);
       if (p > 0.05) { sfx.warn(p, panOf(ev.x)); R('shake', 4 * p); }
-      if (G.role === 0 && d < 260 && ev.id !== myId) banner('The sand is cracking under you. Move!', 'hot', 1.6);
+      if (G.role === 0 && d < 260 && ev.id !== myId) banner(m.me?.flares ? 'Strike incoming! Dash or flare!' : 'Strike incoming! Get clear!', 'hot', 0.8);
       return;
     }
     case 'block':
@@ -444,8 +444,8 @@ function onPhase(prev, ph, m) {
     G.danger = 0;
     G.roundEnd = null; G.matchEnd = null; G.maxThumpers = me.thumpers || 0; G.warns.length = 0; G.ripples.length = 0; G.lowWarned = 0;
     $('results').classList.add('hidden');
-    const controls = matchMedia('(pointer: coarse)').matches ? 'Touch to steer · Two fingers to boost' : 'WASD, arrows or mouse to steer · Space to boost';
-    moment('skim', roundLabel(), 'The sand is still', controls, 3.2);
+    const controls = matchMedia('(pointer: coarse)').matches ? 'Drag to steer · Two fingers boost · Hold Brake to turn' : 'WASD, arrows or mouse · Space boosts · X brakes';
+    moment('skim', roundLabel(), 'Grab crystals to shield up', controls, 3.2);
   } else if (ph === 'hunt') {
     G.huntAt = performance.now() / 1000;
     $('results').classList.add('hidden');
@@ -458,7 +458,7 @@ function onPhase(prev, ph, m) {
 }
 function huntMoment(role) {
   if (role === 1) { moment('hunger', roundLabel(), 'You are the Hunger', 'Follow the ripples. Click or Space to erupt.', 3.6, 2); sfx.hungerRise(); }
-  else { moment('skim', 'You are a skimmer', 'Stay quiet. Stay fueled.', 'It hunts by sound. Glass halves your noise.', 3.4, 2); sfx.tick(true); }
+  else { moment('skim', 'You are a skimmer', 'Stay quiet. Stay fueled.', 'Tap the map to glide to safety on glass.', 3.4, 2); sfx.tick(true); }
 }
 function showCoach() {
   const n = Number(localStorage.getItem('hunger_coach') || 0);
@@ -702,7 +702,7 @@ function updateNoise(dt, now) {
   if (p.dashT > 0 && G.prevDashT <= 0) { G.dashNoise = now + 0.4; sfx.dash(); }
   G.prevDashT = p.dashT;
   // local estimate reacts on the same frame; the server's me.noise (when sent) is the truth
-  let n = p.fuel <= 0 ? NOISE.empty : net.boosting ? (SIM.HULLS[prefs.hull].boostNoise || NOISE.boost) : NOISE.cruise;
+  let n = p.fuel <= 0 || input.brake ? NOISE.empty : net.boosting ? (SIM.HULLS[prefs.hull].boostNoise || NOISE.boost) : NOISE.cruise;
   if (now < G.dashNoise) n = Math.max(n, NOISE.dash);
   if (now < G.pickNoise) n = Math.max(n, G.pickNoiseV);
   if (now < G.flareNoise) n = Math.max(n, NOISE.flare);
@@ -1105,6 +1105,7 @@ function startRun(course = run.map) {
   $('abDash').classList.remove('spent');
   mini.classList.remove('blind', 'selectable');
   show('game');
+  $('raceMessage').disabled = true;
   $('raceBest').textContent = run.best ? seconds(run.best.ticks) : '—';
 }
 document.addEventListener('visibilitychange', () => {
@@ -1124,6 +1125,7 @@ function advanceRun() {
     }
     // A slow 3D frame may still be in flight when the run finishes.
     const result = run.record ? 'Personal best!' : run.finished ? 'Course complete' : 'Time up';
+    $('raceMessage').disabled = false;
     $('raceMessage').textContent = result + ' · ' + seconds(run.ticks) + ' · Tap to retry';
     $('raceMessage').classList.remove('hidden');
     if (run.finished) sfx.win(); else sfx.lose();
@@ -1217,7 +1219,10 @@ function frame(now) {
   }
   const showStats = prefs.stats && current === 'game';
   $('stats').classList.toggle('hidden', !showStats);
-  if (showStats && renderer) $('stats').textContent = `${fps} fps, ${Math.round(net.ping)} ms ping, ${renderer.quality} graphics at ${Math.round(renderer.resScale * 100)}% resolution`;
+  if (showStats && renderer) {
+    const link = run ? 'solo' : Math.round(net.ping) + ' ms ping';
+    $('stats').textContent = `${fps} fps, ${link}, ${renderer.quality} graphics at ${Math.round(renderer.resScale * 100)}% resolution`;
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
