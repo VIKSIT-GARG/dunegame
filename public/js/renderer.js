@@ -1179,13 +1179,18 @@ export class Renderer {
               vec2 nuv = vWorld.xz / 260.0;
               vec3 n = texture2D(tNormal, nuv + vec2(uTime * 0.004, 0.0)).xyz * 2.0 - 1.0;
               vec3 n2 = texture2D(tNormal, nuv * 2.7 - vec2(0.0, uTime * 0.006)).xyz * 2.0 - 1.0;
-              vec2 dist = (n.xy + n2.xy * 0.5) * 0.018 + wakeSlope(vWorld.xz) * 0.03;
+              vec2 wk = wakeSlope(vWorld.xz);
+              vec2 dist = (n.xy + n2.xy * 0.5) * 0.018 + wk * 0.03;
               // heat shimmer just inside the fused rim
               dist += uShimmer * smoothstep(0.78, 0.97, e) * vec2(sin(vWorld.x * 0.08 + uTime * 5.0), cos(vWorld.z * 0.09 + uTime * 4.3)) * 0.006;
-              vec2 ruv = vUv.xy / vUv.w + dist;
+              vec2 uv = vUv.xy / vUv.w;
+              // Taper distortion before it stretches the last row of mirror texels.
+              vec2 edge = min(uv, 1.0 - uv);
+              vec2 ruv = uv + dist * smoothstep(0.0, 0.045, min(edge.x, edge.y));
               // glossy reflection: the further the reflected surface is from the glass, the
               // wider the blur (crisp where a hull touches its reflection, soft for tall spires)
-              float surf = length(cameraPosition - vWorld);
+              // Depth reconstruction gives axial distance, as does perspective clip W.
+              float surf = vUv.w;
               float gap = max(viewDist(ruv) - surf, 0.0);
               float radius = clamp(gap * 0.035, 0.0, 14.0);
               vec3 refl = texture2D(tDiffuse, ruv).rgb;
@@ -1200,12 +1205,11 @@ export class Renderer {
                 refl = acc / wsum;
               }
               vec3 V = normalize(cameraPosition - vWorld);
-              float fres = 0.32 + 0.68 * pow(1.0 - max(V.y, 0.0), 4.0);   // dark volcanic glass
+              vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
+              float fres = 0.32 + 0.68 * pow(1.0 - clamp(dot(V, Hn), 0.0, 1.0), 4.0);
               vec3 base = vec3(0.006, 0.016, 0.022);
               vec3 c = (base + refl * fres * vec3(0.42, 0.6, 0.68)) * color;
               // wake crests catch the low sun as thin ember lines
-              vec2 wk = wakeSlope(vWorld.xz);
-              vec3 Hn = normalize(vec3(-wk.x * 3.0, 1.0, -wk.y * 3.0));
               c += vec3(1.2, 0.62, 0.32) * pow(max(dot(reflect(-V, Hn), normalize(vec3(-0.5, 0.42, -0.76))), 0.0), 40.0) * length(wk) * 6.0;
               float rim = smoothstep(0.93, 1.0, e);
               c = mix(c, vec3(1.4, 0.7, 0.35), rim * 0.65);               // hot fused rim (blooms a little)
