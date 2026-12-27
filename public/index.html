@@ -42,6 +42,7 @@
 
   <div id="partyInvite" class="invite hidden">You're invited to party <b id="inviteCode"></b></div>
   <button id="playNow" class="primary">Play now<small>Drop into a hunt with other players. Bots fill empty spots.</small></button>
+  <button id="glassRun" class="secondary"><span>Glass Run</span><em>SOLO</em><small>Race through 9 gates against your best run. No hunters.</small></button>
   <button id="party" class="secondary">Party<small>Make a private lobby for friends. You choose the rules.</small></button>
 
   <nav class="menuLinks">
@@ -114,6 +115,12 @@
 <!-- ============ in-game HUD ============ -->
 <div id="blindOut" class="hidden"><div><b>Blinded</b><span id="blindT">3.0</span></div></div>
 <div id="hud" class="hidden">
+  <div id="racePanel">
+    <span>Glass Run <b id="gateCount"></b></span>
+    <strong id="raceTime"></strong>
+    <span>Best <b id="raceBest"></b></span>
+  </div>
+  <div id="raceMessage" class="hidden" role="status"></div>
   <div id="top">
     <div id="roundInfo"></div>
     <div id="timer"></div>
@@ -165,6 +172,7 @@
   <div id="live" aria-label="Live scores"><div class="head"><span>Scores</span><span id="liveRank"></span></div><ol id="liveList"></ol></div>
   <canvas id="minimap" width="180" height="180"></canvas>
   <div id="bottomLeft">
+    <button id="retryRun" class="chip">Retry <kbd>R</kbd></button>
     <button id="leaveGame" class="chip">Leave</button>
     <button id="compass" class="chip hidden" aria-pressed="false">Find glass <kbd>G</kbd></button>
     <button id="copyLink2" class="chip hidden">Copy invite</button>

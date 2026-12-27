@@ -1,5 +1,6 @@
 // The Hunger client: menu, party lobby, networking, HUD and input.
 // Rendering lives in renderer.js and lite.js, prediction and interpolation in net.js.
+import { GlassRun, courseMap, drawRun, readRecord, RECORD_KEY, seconds } from './glass-run.js';
 import { LiteRenderer } from './lite.js';
 import { Steering } from './steering.js';
 import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
@@ -164,7 +165,17 @@ function connect(first) {
     history.replaceState(null, '', invitedTo ? `/r/${invitedTo}` : '/');
   };
 }
-function leave() { leaving = true; invitedTo = null; showInvite(); if (ws) ws.close(); }
+function leave() {
+  if (run) {
+    run = null;
+    $('hud').classList.remove('racing');
+    $('raceMessage').classList.add('hidden');
+    show('menu');
+    renderer.buildWorld(WORLD, window.SSWorld.generateMap(WORLD, DEMO_SEED));
+    return;
+  }
+  leaving = true; invitedTo = null; showInvite(); if (ws) ws.close();
+}
 $('leaveLobby').onclick = leave;
 $('leaveGame').onclick = leave;
 const send = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
@@ -785,7 +796,7 @@ function resetControls(angle = steering.angle) {
   setScoreboard(false);
 }
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
-const burrowing = () => G.role === 1;
+const burrowing = () => !run && G.role === 1;
 function point(e) {
   steering.point(e.clientX - innerWidth / 2, e.clientY - innerHeight / 2);
 }
@@ -801,6 +812,8 @@ addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
   if (steering.key(e.code, true)) { e.preventDefault(); return; }
+  if (run && e.code === 'KeyR' && !e.repeat) { startRun(); return; }
+  if (run && e.code === 'Tab') { e.preventDefault(); return; }
   if (e.code === 'KeyX') brakeKey = true;
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
@@ -853,11 +866,12 @@ for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game'
 // Keep sending inputs when GPU frames arrive slower than the simulation.
 // Also sample immediately before drawing so each frame sees the latest turn.
 function pumpInput() {
-  if (current !== 'game' || !net.pred || document.hidden) return;
+  if (current !== 'game' || (!run && !net.pred) || document.hidden) return;
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
   input.a = steering.angle;
   input.brake = !burrowing() && !input.b && (brakeKey || brakePointer);
   $('abBrake').classList.toggle('pressed', input.brake);
+  if (run) { advanceRun(); return; }
   for (const inp of net.update(performance.now() / 1000, input)) {
     send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, brake: inp.brake, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
   }
@@ -972,11 +986,7 @@ function drawCourse(w, h, now) {
 
 // Arrows at the screen edge toward noise you can't see yet (worm only).
 const radar = $('radar'), rctx = radar.getContext('2d', hudOptions);
-function drawRadar(now) {
-  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
-  if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
-  rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  rctx.clearRect(0, 0, W, H);
+function drawStick() {
   if (stick) {
     rctx.save(); rctx.translate(stick.x, stick.y);
     rctx.fillStyle = 'rgba(16,17,35,.4)'; rctx.strokeStyle = '#b4faff'; rctx.lineWidth = 1.5;
@@ -984,6 +994,13 @@ function drawRadar(now) {
     rctx.fillStyle = '#93faff'; rctx.beginPath(); rctx.arc(stick.dx, stick.dy, 13, 0, Math.PI * 2); rctx.fill();
     rctx.restore();
   }
+}
+function drawRadar(now) {
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
+  rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  rctx.clearRect(0, 0, W, H);
+  drawStick();
   if (G.role === 0) return drawCourse(W, H, now);
   if (!latest || latest.ph !== 'hunt' || now < G.blindUntil) return;
   const m = myPos(); if (!m) return;
@@ -1023,6 +1040,75 @@ function drawRadar(now) {
   }
 }
 
+// ---------- Glass Run: local solo circuit
+let run = null;
+const soloRoster = new Map();
+$('glassRun').onclick = () => {
+  if (ws && ws.readyState < 2) return;
+  unlock();
+  soloRoster.set(1, { id: 1, name: myName(), color: prefs.color, hull: prefs.hull });
+  const course = courseMap(window.SSWorld);
+  renderer.buildWorld(WORLD, course);
+  startRun(course);
+};
+$('retryRun').onclick = () => startRun();
+function startRun(course = run.map) {
+  run = new GlassRun(course, readRecord(localStorage.getItem(RECORD_KEY)));
+  resetControls(0);
+  bannerTimer = momentTimer = 0;
+  for (const id of ['banner', 'moment', 'coach', 'strike', 'raceMessage']) $(id).classList.add('hidden');
+  $('feed').replaceChildren();
+  $('hud').classList.add('racing');
+  $('skimHud').classList.remove('hidden');
+  $('abDash').classList.remove('spent');
+  mini.classList.remove('blind');
+  show('game');
+  $('raceBest').textContent = run.best ? seconds(run.best.ticks) : '—';
+}
+document.addEventListener('visibilitychange', () => {
+  if (run) run.last = null;
+  if (document.hidden) resetControls();
+});
+function advanceRun() {
+  if (run.done) return;
+  const gate = run.index, dash = run.p.dashT;
+  run.advance(performance.now() / 1000, input);
+  if (dash <= 0 && run.p.dashT > 0) sfx.dash();
+  if (run.done) {
+    if (run.record) {
+      try { localStorage.setItem(RECORD_KEY, JSON.stringify(run.best)); }
+      catch { banner('Record could not be saved on this device.', 'hot'); }
+      $('raceBest').textContent = seconds(run.ticks);
+    }
+    // A slow 3D frame may still be in flight when the run finishes.
+    const result = run.record ? 'Personal best!' : run.finished ? 'Course complete' : 'Time up';
+    $('raceMessage').textContent = result + ' · ' + seconds(run.ticks) + ' · Tap to retry';
+    $('raceMessage').classList.remove('hidden');
+    if (run.finished) sfx.win(); else sfx.lose();
+  } else if (gate !== run.index) {
+    sfx.pickup(true);
+    R('ring', ...run.gates[gate], 90, '#ffe589', 0.45, 0.4);
+  }
+}
+function renderRun(dt) {
+  pumpInput();
+  const pilot = run.view(input);
+  safeRender(dt, { players: [pilot], shards: emptyMap, state: null, myId: 1, myRole: 0,
+    roster: soloRoster, ripples: noRipples, rippleTick: 0 });
+  drawRun(run, renderer, rctx, mctx, pilot);
+  drawStick();
+  $('gateCount').textContent = run.index + ' / ' + run.gates.length;
+  $('raceTime').textContent = seconds(Math.max(0, run.ticks));
+  setFuel(run.p.fuel);
+  setCooldown($('abDash'), run.cooldown / SIM.K.TICK_RATE, RULES.DASH_CD, run.p.fuel < RULES.DASH_COST);
+  const message = $('raceMessage');
+  message.classList.toggle('hidden', !run.done && run.ticks >= 0);
+  if (run.ticks < 0) {
+    message.textContent = 'Follow the gold rings · ' + Math.ceil(-run.ticks / SIM.K.TICK_RATE);
+  }
+}
+$('raceMessage').onclick = () => { if (run?.done) startRun(); };
+
 // ---------- main loop
 let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, nextAdapt = last + 1000;
 const emptyMap = new Map(), noRipples = [];
@@ -1051,6 +1137,7 @@ function frame(now) {
   if (renderer) {
     const f = window.__ssFake;  // staged scenes for automated screenshots (may carry myRole, ripples, rippleTick)
     if (f) safeRender(dt, { myRole: 0, ripples: noRipples, rippleTick: 0, ...f });
+    else if (run) renderRun(dt);
     else if (myId !== null && current === 'game') {
       pumpInput();
       const players = net.view(tsec, input);
@@ -1096,5 +1183,5 @@ requestAnimationFrame(frame);
 // for automated checks
 window.__ss = {
   get renderer() { return renderer; }, get state() { return latest; }, get net() { return net; }, get myId() { return myId; },
-  get role() { return G.role; }, get game() { return G; }, get input() { return input; }, PRESETS,
+  get run() { return run; }, get role() { return G.role; }, get game() { return G; }, get input() { return input; }, PRESETS,
 };

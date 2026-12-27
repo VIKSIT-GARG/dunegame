@@ -394,3 +394,33 @@ dialog form { margin-top: 16px; }
   #defense { grid-column: 1 / -1; }
   #stats { bottom: 162px; }
 }
+
+/* Glass Run */
+#glassRun { color: #ffdb8b; background: #edab2817; border-color: #ffda855c; }
+#glassRun em { float: right; color: #352218; background: #ffdb8b; border-radius: 5px; padding: 4px 8px; font: 800 11px var(--body); letter-spacing: 0.12em; }
+#racePanel, #retryRun, .racing :is(#top,#live,#count,#compass,#copyLink2,#abFlare,#abThump,#burrowHud,#noise,#defense,#bottomLeft .ghost) { display: none; }
+.racing #racePanel, .racing #retryRun { display: flex; }
+#racePanel, #raceMessage {
+  position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: rgba(17,16,36,.85);
+  border: 1px solid #ffda853d; border-radius: 14px; padding: 10px 20px; align-items: center;
+  gap: 25px; color: #ffda85; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+#racePanel b { display: block; color: var(--bone); font-size: 15px; }
+#racePanel strong { font: 700 30px var(--condensed); min-width: 4ch; text-align: center; }
+#raceMessage { top: 26%; pointer-events: auto; font-size: 15px; white-space: nowrap; cursor: pointer; }
+#retryRun { align-items: center; gap: 4px; }
+.racing .gauges { grid-template-columns: 1fr; }
+.racing #skimHud { align-items: center; }
+@media (max-height: 800px) {
+  #menu { padding-top: 20px; gap: 10px; }
+  .wordmark { font-size: 56px; }
+  .tagline { margin-bottom: 0; }
+  #menu .primary, #menu .secondary { padding: 10px 14px; font-size: 21px; }
+}
+@media (max-width: 680px) {
+  #racePanel { top: 8px; padding: 6px 12px; flex-direction: column; gap: 2px; }
+  #racePanel strong { font-size: 21px; }
+  #racePanel b { display: inline; font-size: 12px; }
+  #raceMessage { font-size: 12px; padding: 8px; }
+  #retryRun kbd { display: none; }
+}
