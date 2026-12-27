@@ -1,16 +1,18 @@
 // Sandskimmers: authoritative game simulation for one room.
 // Pure logic, no networking, so it can be unit tested.
+const { generateMap, hashString } = require('./world');
 
 const C = {
-  WORLD: 3200,            // square world, 0..WORLD on both axes
+  WORLD: 2600,            // square world, 0..WORLD on both axes (sized for 4-8 players)
   ROUND_TIME: Number(process.env.ROUND_SECONDS) || 300, // seconds per round
   INTERMISSION: 12,       // seconds of scoreboard between rounds
   STORM_TIME: 60,         // storm closes in during the last N seconds (capped to a third of short rounds)
   STORM_MIN_FRAC: 0.28,   // final safe radius as a fraction of the start radius
   STORM_DRAIN: 9,         // shards lost per second outside the safe zone
   MIN_PLAYERS: 4,         // bots fill up to this many players
-  MAX_HUMANS: 12,
-  SHARD_TARGET: 520,      // loose shards kept on the map
+  MAX_HUMANS: 8,
+  SHARD_TARGET: 420,      // loose shards kept on the map
+  PAN_SPEED_MULT: 1.22,   // skimmers glide faster on glass pans
   BASE_SPEED: 230,
   BOOST_MULT: 1.75,
   BOOST_COST_EVERY: 0.22, // seconds between shards dropped while boosting
@@ -49,6 +51,7 @@ function angleDiff(a, b) {
 class Room {
   constructor(code) {
     this.code = code;
+    this.map = generateMap(C.WORLD, hashString(String(code)));
     this.players = new Map();
     this.shards = new Map();
     this.burrowers = [];
@@ -64,7 +67,7 @@ class Room {
     this.shards.clear();
     this.burrowers = [this.makeBurrower()];
     for (const p of this.players.values()) this.resetPlayer(p);
-    while (this.shards.size < C.SHARD_TARGET) this.spawnShard();
+    for (let i = 0; this.shards.size < C.SHARD_TARGET && i < C.SHARD_TARGET * 3; i++) this.spawnShard();
     this.events.push({ k: 'round' });
   }
 
@@ -101,6 +104,30 @@ class Room {
     this.balanceBots();
   }
 
+  // ---------- map ----------
+  insideObstacle(x, y, pad = 0) {
+    for (const o of this.map.obstacles) if (dist2(x, y, o.x, o.y) < (o.r + pad) ** 2) return o;
+    return null;
+  }
+
+  onPan(x, y) {
+    for (const p of this.map.pans) if (dist2(x, y, p.x, p.y) < p.r * p.r) return true;
+    return false;
+  }
+
+  pushOutOfObstacles(p) {
+    const R = radiusFor(p.shards) * 0.8;
+    for (const o of this.map.obstacles) {
+      const dx = p.x - o.x, dy = p.y - o.y, min = o.r + R;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < min * min) {
+        const d = Math.sqrt(d2) || 0.001;
+        p.x = o.x + dx / d * min;
+        p.y = o.y + dy / d * min;
+      }
+    }
+  }
+
   humanCount() { return [...this.players.values()].filter(p => !p.isBot).length; }
 
   balanceBots() {
@@ -133,12 +160,13 @@ class Room {
     for (let i = 0; i < 12; i++) {
       const a = rand(0, Math.PI * 2), d = Math.sqrt(Math.random()) * Math.min(r, C.WORLD * 0.36);
       const x = c + Math.cos(a) * d, y = c + Math.sin(a) * d;
+      if (this.insideObstacle(x, y, 70)) continue;
       let nearest = Infinity;
       for (const o of this.players.values()) if (o.alive) nearest = Math.min(nearest, dist2(x, y, o.x, o.y));
       for (const b of this.burrowers) nearest = Math.min(nearest, dist2(x, y, b.x, b.y));
       if (nearest > bestScore) { bestScore = nearest; best = { x, y }; }
     }
-    return best;
+    return best || { x: c, y: c };
   }
 
   setInput(id, angle, boost) {
@@ -165,6 +193,13 @@ class Room {
       const a = rand(0, Math.PI * 2), d = Math.sqrt(Math.random()) * r;
       x = c + Math.cos(a) * d; y = c + Math.sin(a) * d;
       v = Math.random() < 0.08 ? 5 : 1;
+      if (this.insideObstacle(x, y, 12)) return null;
+    } else {
+      const o = this.insideObstacle(x, y, 10);
+      if (o) {
+        const d = Math.hypot(x - o.x, y - o.y) || 1;
+        x = o.x + (x - o.x) / d * (o.r + 12); y = o.y + (y - o.y) / d * (o.r + 12);
+      }
     }
     const s = { id: uid(), x: clamp(x, 10, C.WORLD - 10), y: clamp(y, 10, C.WORLD - 10), v };
     this.shards.set(s.id, s);
@@ -297,6 +332,14 @@ class Room {
     if (flee) p.targetAngle = Math.atan2(p.y - flee.y, p.x - flee.x) + rand(-0.3, 0.3);
     else if (goal) p.targetAngle = Math.atan2(goal.y - p.y, goal.x - p.x);
     else p.targetAngle = Math.atan2(c - p.y, c - p.x) + rand(-1, 1);
+    // steer around rocks and spires in the way
+    const R = radiusFor(p.shards);
+    for (const o of this.map.obstacles) {
+      const dx = o.x - p.x, dy = o.y - p.y, d = Math.hypot(dx, dy);
+      if (d > o.r + R + 120) continue;
+      const toward = Math.atan2(dy, dx), off = Math.atan2(Math.sin(toward - p.targetAngle), Math.cos(toward - p.targetAngle));
+      if (Math.abs(off) < 1.1) p.targetAngle = toward + (off > 0 ? -1.3 : 1.3);
+    }
     p.boost = boost && p.shards > C.MIN_BOOST_SHARDS + 4;
   }
 
@@ -329,9 +372,10 @@ class Room {
       p.angle += clamp(d, -turnRate * dt, turnRate * dt);
 
       const boosting = p.boost && p.shards >= C.MIN_BOOST_SHARDS;
-      const speed = speedFor(p.shards) * (boosting ? C.BOOST_MULT : 1);
+      const speed = speedFor(p.shards) * (boosting ? C.BOOST_MULT : 1) * (this.onPan(p.x, p.y) ? C.PAN_SPEED_MULT : 1);
       p.x = clamp(p.x + Math.cos(p.angle) * speed * dt, 0, C.WORLD);
       p.y = clamp(p.y + Math.sin(p.angle) * speed * dt, 0, C.WORLD);
+      this.pushOutOfObstacles(p);
 
       if (boosting) {
         p.dropTimer -= dt;

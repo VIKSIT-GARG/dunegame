@@ -5,9 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Sandskimmers</title>
 <link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+</script>
 </head>
 <body>
 <canvas id="game"></canvas>
+<div id="labels"></div>
 
 <div id="hud" class="hidden">
   <div id="timer">5:00</div>
@@ -16,7 +20,10 @@
   <div id="feed"></div>
   <div id="me"><span id="myShards">0</span> shards</div>
   <canvas id="minimap" width="160" height="160"></canvas>
-  <button id="copyLink2" class="ghost">Copy invite link</button>
+  <div id="bottomLeft">
+    <button id="copyLink2" class="ghost">Copy invite link</button>
+    <span id="count"></span>
+  </div>
 </div>
 
 <div id="death" class="hidden">
@@ -41,12 +48,14 @@
     <div><b>Mouse</b> steer</div>
     <div><b>Click / Space</b> boost (costs shards)</div>
     <div><b>Bigger</b> skimmers eat smaller ones</div>
+    <div><b>Glass pans</b> are fast; rocks block you</div>
     <div><b>Ripples</b> mean the burrower is coming</div>
     <div><b>Last minute</b> the storm closes in</div>
   </div>
   <p id="error" class="error"></p>
+  <button id="quality" class="ghost small">Graphics: High</button>
 </div>
 
-<script src="/client.js"></script>
+<script type="module" src="/js/main.js"></script>
 </body>
 </html>

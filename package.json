@@ -12,6 +12,7 @@
   },
   "license": "MIT",
   "dependencies": {
+    "three": "^0.188.0",
     "ws": "^8.18.0"
   }
 }

@@ -6,6 +6,8 @@ function quietRoom() {
   const room = new Room('TEST');
   room.shards.clear();
   room.burrowers = [];
+  room.map.obstacles = [];
+  room.map.pans = [];
   return room;
 }
 
@@ -110,4 +112,39 @@ test('a full simulated round with bots runs without errors', () => {
   const snap = room.snapshot([...room.players.keys()][0]);
   assert.ok(Array.isArray(snap.players));
   assert.ok(radiusFor(100) > radiusFor(10));
+});
+
+test('same room code always produces the same map, different codes differ', () => {
+  const a = new Room('ABCD').map, b = new Room('ABCD').map, c = new Room('WXYZ').map;
+  assert.deepStrictEqual(a, b);
+  assert.notDeepStrictEqual(a, c);
+  assert.ok(a.pans.length >= 3 && a.obstacles.length >= 20);
+});
+
+test('skimmers cannot pass through rocks', () => {
+  const room = quietRoom();
+  const p = room.addPlayer('me');
+  for (const b of [...room.players.values()].filter(x => x.isBot)) room.players.delete(b.id);
+  room.map.obstacles = [{ x: 1000, y: 1000, r: 40, kind: 'rock', h: 40, rot: 0 }];
+  p.x = 900; p.y = 1000; p.angle = p.targetAngle = 0; p.boost = false;
+  for (let i = 0; i < 60; i++) room.step(1 / 30);
+  assert.ok(Math.hypot(p.x - 1000, p.y - 1000) >= 40 + radiusFor(p.shards) * 0.8 - 0.01);
+});
+
+test('glass pans make skimmers faster', () => {
+  const room = quietRoom();
+  const p = room.addPlayer('me');
+  for (const b of [...room.players.values()].filter(x => x.isBot)) room.players.delete(b.id);
+  const run = onPan => {
+    room.map.pans = onPan ? [{ x: 1300, y: 1300, r: 600 }] : [];
+    p.x = 1300; p.y = 1300; p.angle = p.targetAngle = 0; p.boost = false; p.shards = 10;
+    room.step(0.1);
+    return p.x - 1300;
+  };
+  assert.ok(run(true) > run(false) * 1.15);
+});
+
+test('shards never spawn inside rocks', () => {
+  const room = new Room('ROCKS');
+  for (const s of room.shards.values()) assert.strictEqual(room.insideObstacle(s.x, s.y, 9), null);
 });

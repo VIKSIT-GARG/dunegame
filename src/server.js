@@ -7,17 +7,21 @@ const { Room, C } = require('./game');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, '..', 'public');
+// three.js is served straight from node_modules (no CDN needed)
+const THREE_DIR = path.dirname(require.resolve('three')).replace(/[\\/]build$/, '');
 const TICK_RATE = 30;
 const SEND_EVERY = 2; // 15 snapshots per second
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
 const server = http.createServer((req, res) => {
   let url = req.url.split('?')[0];
   if (url === '/health') { res.writeHead(200); return res.end('ok'); }
   if (url === '/' || url.startsWith('/r/')) url = '/index.html';
-  const file = path.normalize(path.join(PUBLIC, url));
-  if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
+  let root = PUBLIC, rel = url;
+  if (url.startsWith('/vendor/three/')) { root = THREE_DIR; rel = url.slice('/vendor/three'.length); }
+  const file = path.normalize(path.join(root, rel));
+  if (!file.startsWith(root + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
@@ -58,7 +62,7 @@ wss.on('connection', ws => {
       entry = r; playerId = p.id;
       r.clients.set(ws, p.id);
       r.emptySince = null;
-      send(ws, { t: 'welcome', id: p.id, room: code, world: C.WORLD });
+      send(ws, { t: 'welcome', id: p.id, room: code, world: C.WORLD, map: r.room.map, maxHumans: C.MAX_HUMANS });
       broadcast(r, { t: 'roster', players: r.room.roster() });
       r.room.events.push({ k: 'join', name: p.name });
     } else if (msg.t === 'input' && entry) {
