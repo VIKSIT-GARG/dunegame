@@ -14,6 +14,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; color: var(--bone); font: 15px/1.45 var(--body);
   background: radial-gradient(ellipse at 70% 30%, #6b3a2a 0%, #2b1a2a 50%, #120f22 100%); user-select: none; }
+canvas#lite { position: fixed; inset: 0; pointer-events: none; }
 canvas#game { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: crosshair; touch-action: none; }
 .hidden { display: none !important; }
 .muted { color: rgba(243, 230, 207, 0.62); font-weight: 400; }
@@ -326,7 +327,7 @@ dialog form { margin-top: 16px; }
   #bottomLeft { top: 8px; bottom: auto; }
   .chip { padding: 6px 8px; font-size: 11px; }
   #live { top: 100px; }
-  #top { top: 8px; width: calc(100% - 190px); }
+  #top { top: 8px; width: calc(100% - 190px); grid-template-columns: minmax(0, 1fr); }
   #timer { font-size: 26px; min-height: 26px; }
   #roundInfo { font-size: 10px; }
   #counter { padding: 3px 6px; gap: 4px; font-size: 10px; }

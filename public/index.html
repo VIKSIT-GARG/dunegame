@@ -14,6 +14,7 @@
 </head>
 <body>
 <canvas id="game"></canvas>
+<canvas id="lite" class="hidden" aria-hidden="true"></canvas>
 <div id="labels"></div>
 <div id="floaters"></div>
 
@@ -102,7 +103,8 @@
 <dialog id="settings">
   <h2>Settings</h2>
   <label class="row"><span>Graphics</span>
-    <select id="gfx"><option value="low">Low: fastest</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra: strong GPU</option></select></label>
+    <select id="gfx"><option value="lite">Lite · 2D</option><option value="low">Low · 3D</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra: strong GPU</option></select></label>
+  <p class="muted">If turns look choppy, try Lite for a simpler overhead view.</p>
   <label class="toggle"><input type="checkbox" id="autoRes" checked><span>Lower resolution automatically to stay smooth</span></label>
   <label class="row"><span>Sound</span><input type="range" id="volume" min="0" max="1" step="0.05"></label>
   <label class="toggle"><input type="checkbox" id="showStats"><span>Show FPS and ping (F3)</span></label>

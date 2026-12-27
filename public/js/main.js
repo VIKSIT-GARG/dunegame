@@ -1,5 +1,6 @@
 // The Hunger client: menu, party lobby, networking, HUD and input.
-// Rendering lives in renderer.js, prediction and interpolation in net.js.
+// Rendering lives in renderer.js and lite.js, prediction and interpolation in net.js.
+import { LiteRenderer } from './lite.js';
 import { Steering } from './steering.js';
 import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
 import { Net } from './net.js';
@@ -7,7 +8,6 @@ import { sfx, setVolume, unlock } from './audio.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const mini = $('minimap'), mctx = mini.getContext('2d');
 const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae', '#3de8d0', '#ff8f3d', '#8fa3ff', '#c8ff5f', '#ff5f5f', '#ffffff'];
 const DEMO_SEED = 0x5a1d;
 const SIM = window.SSSim;
@@ -29,26 +29,41 @@ const save = (k, v) => localStorage.setItem('ss_' + k, String(v));
 setVolume(prefs.volume);
 
 // ---------- renderer, with a live demo world behind the menu
-let renderer = null;
-try {
-  renderer = new Renderer($('game'), $('labels'));
-  renderer.setQuality(prefs.gfx || guessQuality());
-  renderer.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
-} catch (e) {
-  console.error(e);
-  $('error').textContent = 'Your browser could not start WebGL 2. Try a recent Chrome, Edge or Firefox.';
-  $('playNow').disabled = $('party').disabled = true;
+let renderer, lite, webgl;
+function selectGraphics(quality) {
+  if (quality !== 'lite') {
+    try {
+      webgl ??= new Renderer($('game'), $('labels'));
+      webgl.setQuality(quality);
+      if (renderer !== webgl) webgl.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
+      renderer = webgl;
+    } catch (e) {
+      console.warn('WebGL unavailable, using Lite', e);
+      quality = 'lite';
+    }
+  }
+  if (quality === 'lite') {
+    lite ??= new LiteRenderer($('lite'), GROUND_SCALE_Y);
+    lite.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
+    renderer = lite;
+  }
+  $('lite').classList.toggle('hidden', renderer !== lite);
+  $('autoRes').disabled = renderer === lite;
+  $('gfx').value = renderer.quality;
 }
+selectGraphics(prefs.gfx || guessQuality());
+const hudOptions = renderer === lite ? { willReadFrequently: true } : {};
+const mini = $('minimap'), mctx = mini.getContext('2d', hudOptions);
 // renderer one-shots are new; call them only if this renderer build has them
 const R = (method, ...args) => { if (renderer && typeof renderer[method] === 'function') { try { return renderer[method](...args); } catch (e) { console.error(e); } } };
 function guessQuality() {
   // phones and integrated GPUs start lower; dynamic resolution handles the rest
-  if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return 'low';
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
     const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
     const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
-    if (/SwiftShader|llvmpipe|software/i.test(name)) return 'low';
+    if (!gl || /SwiftShader|llvmpipe|software/i.test(name)) return 'lite';
+    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return 'low';
     if (/Intel|UHD|Iris|Mali|Adreno|PowerVR/i.test(name)) return 'medium';
   } catch {}
   return 'high';
@@ -82,8 +97,11 @@ $('openHowto').onclick = () => $('howto').showModal();
 $('openSettings').onclick = () => $('settings').showModal();
 
 // ---------- settings dialog
-$('gfx').value = renderer ? renderer.quality : 'high';
-$('gfx').onchange = () => { prefs.gfx = $('gfx').value; save('gfx', prefs.gfx); if (renderer) renderer.setQuality(prefs.gfx); };
+$('gfx').onchange = () => {
+  selectGraphics($('gfx').value);
+  prefs.gfx = renderer.quality;
+  save('gfx', prefs.gfx);
+};
 $('autoRes').checked = prefs.autoRes;
 $('autoRes').onchange = () => {
   prefs.autoRes = $('autoRes').checked; save('autores', prefs.autoRes ? 1 : 0);
@@ -846,14 +864,14 @@ function drawCourse(w, h) {
 }
 
 // Arrows at the screen edge toward noise you can't see yet (worm only).
-const radar = $('radar'), rctx = radar.getContext('2d');
+const radar = $('radar'), rctx = radar.getContext('2d', hudOptions);
 function drawRadar(now) {
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
   rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   rctx.clearRect(0, 0, W, H);
   if (G.role === 0) return drawCourse(W, H);
-  if (!latest || latest.ph !== 'hunt') return;
+  if (!latest || latest.ph !== 'hunt' || now < G.blindUntil) return;
   const m = myPos(); if (!m) return;
   const c = renderer.toScreen(m.x, m.y, 0); if (!c) return;
   // strongest recent noise per direction sector, so a crowd doesn't become an arrow wall
@@ -935,7 +953,7 @@ function frame(now) {
         if (target) follow = { x: target.x, y: target.y };
       }
       const worm = wormSense(players);
-      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, rippleTick: G.rpTick, follow,
+      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, recentRipples: G.ripples, rippleTick: G.rpTick, follow,
         tremors: worm.tremors, eruptR: RULES.ERUPT_R, inRange: worm.inRange, windup: (latest && latest.me && latest.me.windup) || 0 });
       drawRadar(tsec);
       drawMinimap(players, tsec);
@@ -949,7 +967,7 @@ function frame(now) {
     }
     // Use wall time even on a struggling GPU. Reallocating render targets
     // every frame can itself trigger another burst of slow frames.
-    if (prefs.autoRes && now >= nextAdapt && !document.hidden) {
+    if (renderer !== lite && prefs.autoRes && now >= nextAdapt && !document.hidden) {
       renderer.adaptResolution(avgMs);
       nextAdapt = now + 350;
     }
