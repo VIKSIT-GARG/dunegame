@@ -247,6 +247,7 @@ const PAN_GLSL = `
   }`;
 const MARGIN = 1100;          // terrain beyond the arena edge
 const CAM_OFFSET = new THREE.Vector3(0, 540, 380);
+export const GROUND_SCALE_Y = CAM_OFFSET.y / CAM_OFFSET.length();
 const SKIM_R = 18;            // skimmers are one fixed size now
 const WORM_R = 46;            // burrower body radius (visual)
 const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
@@ -1839,8 +1840,9 @@ export class Renderer {
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 2));
     } else if (me) {
       this.v3.set(me.x, this.heightAt(me.x, me.z), me.z);
-      // follow tightly: the skimmer is already smooth, so lag here only adds felt latency
-      this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 14));
+      // Steering is relative to screen centre. Follow the interpolated hull
+      // directly, including the first frame after a spawn or camera cut.
+      this.camTarget.copy(this.v3);
     } else if (ctx.follow) {
       this.v3.set(ctx.follow.x, this.heightAt(ctx.follow.x, ctx.follow.y), ctx.follow.y);
       this.camTarget.lerp(this.v3, 1 - Math.exp(-dt * 4));

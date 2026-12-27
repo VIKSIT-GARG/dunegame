@@ -25,7 +25,7 @@
     FUEL_START: 60,
     FUEL_IDLE: 1.6,            // per second, always (engines idle)
     FUEL_BOOST: 13,            // extra per second while boosting
-    SKIM_TURN: 6.5,            // rad/s
+    SKIM_TURN: 12,             // rad/s: 90 degrees in four ticks
     // burrower
     BURROW_RADIUS: 30,
     BURROW_SPEED: 236,

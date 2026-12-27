@@ -1,6 +1,7 @@
 // The Hunger client: menu, party lobby, networking, HUD and input.
 // Rendering lives in renderer.js, prediction and interpolation in net.js.
-import { Renderer, PRESETS } from './renderer.js';
+import { Steering } from './steering.js';
+import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
 import { Net } from './net.js';
 import { sfx, setVolume, unlock } from './audio.js';
 
@@ -99,6 +100,7 @@ function show(screen) {
   $('lobby').classList.toggle('hidden', screen !== 'lobby');
   $('hud').classList.toggle('hidden', screen !== 'game');
   if (screen !== 'game') {
+    resetControls();
     $('results').classList.add('hidden'); $('blindOut').classList.add('hidden'); $('moment').classList.add('hidden');
     for (const el of $('labels').children) el.style.display = 'none';
   }
@@ -173,6 +175,7 @@ function handle(m) {
 
 function onState(m) {
   const now = performance.now() / 1000;
+  if (m.me?.alive && (!latest?.me?.alive || (m.ph === 'drop' && G.ph !== 'drop'))) resetControls(m.me.a);
   net.onState(m, now);
   latest = m;
   if (m.ph === 'lobby' && current === 'game') show('lobby');
@@ -717,20 +720,31 @@ function drawMinimap(players, now) {
 
 // ---------- input
 const input = { a: 0, b: false, dash: false, flare: false, thump: false, erupt: false };
-let mouseX = innerWidth / 2, mouseY = innerHeight / 3, mouseDown = false, spaceDown = false, touchBoost = false;
+const steering = new Steering(GROUND_SCALE_Y);
+let mouseDown = false, spaceDown = false, touchBoost = false;
+function resetControls(angle = steering.angle) {
+  steering.reset(angle);
+  mouseDown = spaceDown = touchBoost = false;
+  input.b = input.dash = input.flare = input.thump = input.erupt = false;
+  setScoreboard(false);
+}
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
 const burrowing = () => G.role === 1;
-addEventListener('mousemove', e => { if (Math.abs(e.clientX - mouseX) + Math.abs(e.clientY - mouseY) > 3) steer = 'mouse'; mouseX = e.clientX; mouseY = e.clientY; });
+function point(e) {
+  steering.point(e.clientX - innerWidth / 2, e.clientY - innerHeight / 2);
+}
+$('game').addEventListener('mousemove', point);
 $('game').addEventListener('mousedown', e => {
   if (e.button === 2) { if (burrowing()) input.erupt = true; else input.dash = true; }
   else { mouseDown = true; if (burrowing()) input.erupt = true; }
 });
 $('game').addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mouseup', e => { if (e.button !== 2) mouseDown = false; });
-addEventListener('blur', () => { mouseDown = spaceDown = false; setScoreboard(false); });
+addEventListener('blur', () => resetControls());
 addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
+  if (steering.key(e.code, true)) { e.preventDefault(); return; }
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
@@ -741,18 +755,8 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => {
   if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false);
-  if (DIRS[e.code]) keysDown.delete(e.code);
+  steering.key(e.code, false);
 });
-// keyboard steering: WASD or arrows point the way on screen (W/Up = up the screen). Mouse movement
-// takes over again as soon as the mouse moves.
-const DIRS = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
-const keysDown = new Set();
-let steer = 'mouse';
-addEventListener('keydown', e => {
-  if (current !== 'game' || typing() || !DIRS[e.code]) return;
-  e.preventDefault(); keysDown.add(e.code); steer = 'keys';
-});
-addEventListener('blur', () => keysDown.clear());
 $('abDash').addEventListener('click', () => input.dash = true);
 $('abFlare').addEventListener('click', () => input.flare = true);
 $('abThump').addEventListener('click', () => input.thump = true);
@@ -760,32 +764,17 @@ $('abErupt').addEventListener('click', () => input.erupt = true);
 setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
 const touch = e => {
   e.preventDefault();
-  if (e.touches.length) { mouseX = e.touches[0].clientX; mouseY = e.touches[0].clientY; }
-  touchBoost = e.touches.length >= 2;
-  if (e.type === 'touchstart' && e.touches.length >= 2 && burrowing()) input.erupt = true;
+  // Only fingers on the playfield count. Tapping a HUD ability shouldn't boost.
+  const fingers = e.targetTouches;
+  if (fingers.length) point(fingers[0]);
+  touchBoost = fingers.length >= 2;
+  if (e.type === 'touchstart' && touchBoost && burrowing()) input.erupt = true;
 };
-for (const t of ['touchstart', 'touchmove', 'touchend']) $('game').addEventListener(t, touch, { passive: false });
+for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game').addEventListener(t, touch, { passive: false });
 
-const aimHit = {};
 function updateAim() {
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
-  const m = myPos();
-  if (!m) return;
-  if (steer === 'keys') {
-    let kx = 0, ky = 0;
-    for (const c of keysDown) { kx += DIRS[c][0]; ky += DIRS[c][1]; }
-    if (!kx && !ky) return;                            // keys released: keep heading
-    // turn the screen direction into a ground direction through the camera
-    const c = renderer.toScreen(m.x, m.y, 0);
-    if (!c) return;
-    const n = Math.hypot(kx, ky), t = renderer.screenToGround(c.x + kx / n * 200, c.y + ky / n * 200, aimHit);
-    if (t) input.a = Math.atan2(t.y - m.y, t.x - m.x);
-    return;
-  }
-  const hit = renderer.screenToGround(mouseX, mouseY, aimHit);
-  if (!hit) return;
-  // aim from the predicted position, so steering responds on the very next frame
-  if (Math.hypot(hit.x - m.x, hit.y - m.y) > 6) input.a = Math.atan2(hit.y - m.y, hit.x - m.x);
+  input.a = steering.angle;
 }
 
 // ---------- worm senses
