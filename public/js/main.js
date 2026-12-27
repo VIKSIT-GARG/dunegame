@@ -391,7 +391,8 @@ function onPhase(prev, ph, m) {
   if (ph === 'drop') {
     G.roundEnd = null; G.matchEnd = null; G.maxThumpers = me.thumpers || 0; G.warns.length = 0; G.ripples.length = 0; G.lowWarned = 0;
     $('results').classList.add('hidden');
-    moment('skim', roundLabel(), 'The sand is still', `Fill your tank. Something wakes in ${m.tm}s.`, 3.2);
+    const controls = matchMedia('(pointer: coarse)').matches ? 'Touch to steer · Two fingers to boost' : 'WASD, arrows or mouse to steer · Space to boost';
+    moment('skim', roundLabel(), 'The sand is still', controls, 3.2);
   } else if (ph === 'hunt') {
     G.huntAt = performance.now() / 1000;
     $('results').classList.add('hidden');
@@ -588,7 +589,7 @@ function setFuel(fuel) {
   $('fuel').classList.toggle('empty', fuel <= 0.01);
   if (latest && latest.ph === 'hunt') {
     const lvl = fuel <= 0.01 ? 3 : fuel < 8 ? 2 : low ? 1 : 0;
-    if (lvl > G.lowWarned) { sfx.lowFuel(); if (lvl === 1) banner('Fuel low. Find crystals.', 'hot', 2.2); if (lvl === 3) banner('Out of fuel. You are crawling.', 'hot', 2.5); }
+    if (lvl > G.lowWarned) { sfx.lowFuel(); if (lvl === 1) banner('Fuel low. Follow the gold diamond.', 'hot', 2.2); if (lvl === 3) banner('Out of fuel. You are crawling.', 'hot', 2.5); }
     G.lowWarned = lvl ? Math.max(G.lowWarned, lvl) : 0;
   }
 }
@@ -665,14 +666,17 @@ function setScoreboard(v) { sbOpen = v; $('scoreboard').classList.toggle('hidden
 // ---------- minimap
 function drawMinimap(players, now) {
   if (!latest || !map) return;
-  const S = mini.width, k = S / WORLD, s = latest, blind = G.role === 1;
+  const S = mini.width, pad = 11, k = (S - pad * 2) / WORLD, s = latest, blind = G.role === 1;
   const pans = pansNow().pans;
   mctx.clearRect(0, 0, S, S);
   mctx.save();
-  mctx.beginPath(); mctx.arc(S / 2, S / 2, S / 2, 0, Math.PI * 2); mctx.clip();
+  // The playable area is square. Leave room for the heading marker at all four corners.
+  mctx.translate(pad, pad);
+  mctx.strokeStyle = 'rgba(255,230,190,0.5)';
+  mctx.strokeRect(0, 0, WORLD * k, WORLD * k);
   const dot = (x, y, r, fill) => { mctx.fillStyle = fill; mctx.beginPath(); mctx.arc(x * k, y * k, r, 0, Math.PI * 2); mctx.fill(); };
   if (!blind) {
-    mctx.fillStyle = 'rgba(217,163,95,0.28)'; mctx.fillRect(0, 0, S, S);
+    mctx.fillStyle = 'rgba(217,163,95,0.28)'; mctx.fillRect(0, 0, WORLD * k, WORLD * k);
     for (const p of pans) dot(p.x, p.y, p.r * k, 'rgba(111,227,238,0.6)');
     for (const o of map.obstacles) dot(o.x, o.y, Math.max(1.2, o.r * k), 'rgba(40,24,30,0.85)');
     // fuel: tiny embers, the big ones brighter
@@ -710,11 +714,15 @@ function drawMinimap(players, now) {
       dot(p.x, p.y, 5, 'rgba(255,138,61,0.25)'); dot(p.x, p.y, 2.5, '#ff8a3d');
     }
   }
-  const m = myPos();
-  if (m && latest.me && latest.me.alive !== false) {
-    mctx.fillStyle = blind ? '#ffd0a8' : info(myId).color;
-    mctx.beginPath(); mctx.arc(m.x * k, m.y * k, 5, 0, Math.PI * 2); mctx.fill();
-    mctx.strokeStyle = '#fff'; mctx.lineWidth = 1.5; mctx.stroke();
+  const m = players.find(p => p.id === myId);
+  if (m && latest.me?.alive) {
+    mctx.translate(m.x * k, m.y * k);
+    mctx.rotate(m.a);
+    mctx.fillStyle = blind ? '#ffd0a8' : '#8ffaff';
+    mctx.strokeStyle = '#131329'; mctx.lineWidth = 2; mctx.lineJoin = 'round';
+    mctx.beginPath(); mctx.moveTo(9, 0); mctx.lineTo(-6, -6);
+    mctx.lineTo(-3, 0); mctx.lineTo(-6, 6); mctx.closePath();
+    mctx.stroke(); mctx.fill();
   }
   mctx.restore();
 }
@@ -764,7 +772,7 @@ $('abThump').addEventListener('click', () => input.thump = true);
 $('abErupt').addEventListener('click', () => input.erupt = true);
 setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
 const touch = e => {
-  e.preventDefault();
+  if (e.cancelable) e.preventDefault();
   // Only fingers on the playfield count. Tapping a HUD ability shouldn't boost.
   const fingers = e.targetTouches;
   if (fingers.length) point(fingers[0]);
@@ -804,14 +812,48 @@ function wormSense(players) {
   return { tremors, inRange };
 }
 
-// arrows at the screen edge toward noise you can't see yet (worm only)
+// The cyan chevron tracks the requested course even while the hull is turning.
+// When fuel is low a gold diamond points to the closest visible pickup.
+function drawCourse(w, h) {
+  const p = net.pred;
+  if (!p) return;
+  const radius = Math.max(38, Math.min(86, h * 0.09));
+  const a = Math.atan2(Math.sin(input.a) * GROUND_SCALE_Y, Math.cos(input.a));
+  rctx.save();
+  rctx.translate(w / 2, h / 2);
+  rctx.strokeStyle = '#142338'; rctx.lineWidth = 2; rctx.lineJoin = 'round';
+  rctx.save();
+  rctx.rotate(a); rctx.translate(radius, 0);
+  rctx.fillStyle = '#95f9ff';
+  rctx.beginPath(); rctx.moveTo(7, 0); rctx.lineTo(-4, -10); rctx.lineTo(-1, 0);
+  rctx.lineTo(-4, 10); rctx.closePath(); rctx.stroke(); rctx.fill();
+  rctx.restore();
+  if (p.fuel < RULES.FUEL_LOW) {
+    let best = Infinity, target;
+    for (const shard of net.shards.values()) {
+      const d = (shard[0] - p.x) ** 2 + (shard[1] - p.y) ** 2;
+      if (d < best) { best = d; target = shard; }
+    }
+    if (target) {
+      const angle = Math.atan2((target[1] - p.y) * GROUND_SCALE_Y, target[0] - p.x);
+      rctx.translate(Math.cos(angle) * (radius + 22), Math.sin(angle) * (radius + 22));
+      rctx.rotate(Math.PI / 4);
+      rctx.fillStyle = '#ffce65';
+      rctx.fillRect(-5, -5, 10, 10); rctx.strokeRect(-5, -5, 10, 10);
+    }
+  }
+  rctx.restore();
+}
+
+// Arrows at the screen edge toward noise you can't see yet (worm only).
 const radar = $('radar'), rctx = radar.getContext('2d');
 function drawRadar(now) {
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
   rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   rctx.clearRect(0, 0, W, H);
-  if (G.role !== 1 || !latest || latest.ph !== 'hunt') return;
+  if (G.role === 0) return drawCourse(W, H);
+  if (!latest || latest.ph !== 'hunt') return;
   const m = myPos(); if (!m) return;
   const c = renderer.toScreen(m.x, m.y, 0); if (!c) return;
   // strongest recent noise per direction sector, so a crowd doesn't become an arrow wall

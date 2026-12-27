@@ -960,6 +960,7 @@ export class Renderer {
   // flashes when it mirrors the sun into the camera, so glints twinkle as the view moves.
   sandGlints(material) {
     material.onBeforeCompile = sh => {
+      sh.uniforms.uArenaSize = { value: this.W };
       sh.uniforms.uGlint = this.glintUniform;
       sh.uniforms.uSunDir = { value: SUN_DIR };
       sh.uniforms.uBlind = BLIND;
@@ -967,8 +968,17 @@ export class Renderer {
       sh.uniforms.uMe = ME; sh.uniforms.uMeFx = MEFX; sh.uniforms.uTrem = TREM; sh.uniforms.uBody = BODY;
       sh.vertexShader = 'varying vec3 vGW;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
         '#include <worldpos_vertex>\n vGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + RIPPLE_GLSL + BLIND_TERRAIN_GLSL + '\n' + sh.fragmentShader
-        .replace('#include <opaque_fragment>', 'if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r), normalize((vec4(normal, 0.0) * viewMatrix).xyz)), uBlind);\n#include <opaque_fragment>')
+      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uArenaSize;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + RIPPLE_GLSL + BLIND_TERRAIN_GLSL + '\n' + sh.fragmentShader
+        .replace('#include <opaque_fragment>', `
+          if (uBlind > 0.001) outgoingLight = mix(outgoingLight, blindTerrain(outgoingLight, vGW, smoothstep(0.42, 0.7, vColor.r), normalize((vec4(normal, 0.0) * viewMatrix).xyz)), uBlind);
+          // Mark the exact collision boundary on the sand, including on slopes.
+          vec2 margin = min(vGW.xz, vec2(uArenaSize) - vGW.xz);
+          float edgeDist = min(margin.x, margin.y);
+          float stripe = step(0.5, fract((vGW.x + vGW.z) / 32.0));
+          outgoingLight *= mix(0.38, 1.0, smoothstep(-14.0, 0.0, edgeDist));
+          outgoingLight = mix(outgoingLight, vec3(2.0, 0.48, 0.12),
+            (1.0 - smoothstep(1.3, 3.0, abs(edgeDist))) * (0.45 + stripe * 0.55));
+          #include <opaque_fragment>`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         if (uGlint > 0.0) {
           vec3 cell = floor(vGW * 0.3);
@@ -2432,7 +2442,7 @@ export class Renderer {
     for (const p of players) {
       const id = p.id, s = this.players.get(id), role = p.role | 0;
       // skimmer view: skimmers only; blind view: the pack (no skimmers are ever labelled there)
-      if (!s || role !== myRole) continue;
+      if (!s || role !== myRole || (id === myId && role === 0)) continue;
       seen.add(id);
       let el = this.labels.get(id);
       if (!el) { el = document.createElement('div'); el.className = 'label'; this.labelsEl.appendChild(el); this.labels.set(id, el); }
