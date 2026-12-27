@@ -1,6 +1,7 @@
 // The Hunger 3D renderer: "Glass Dunes at Dusk", plus the burrower's blind view.
 // Features: procedural instancing, procedural PBR textures, planar reflections on the
 // glass pans, emissive bloom, ray-marched volumetric light through dust, color grading.
+import { Exhaust, LIMIT } from './exhaust.js';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -248,6 +249,40 @@ const PAN_GLSL = `
 const MARGIN = 1100;          // terrain beyond the arena edge
 const CAM_OFFSET = new THREE.Vector3(0, 540, 380);
 export const GROUND_SCALE_Y = CAM_OFFSET.y / CAM_OFFSET.length();
+// Both engine ribbons share one dynamic mesh and a fixed index buffer.
+function engineRibbons() {
+  const path = new Exhaust(), geometry = new THREE.BufferGeometry();
+  const positions = new THREE.BufferAttribute(new Float32Array(LIMIT * 12), 3).setUsage(THREE.DynamicDrawUsage);
+  const colors = new THREE.BufferAttribute(new Float32Array(LIMIT * 12), 3).setUsage(THREE.DynamicDrawUsage);
+  const indices = [];
+  for (let i = 0; i < (LIMIT - 1) * 4; i += 2) indices.push(i, i + 1, i + 4, i + 4, i + 1, i + 5);
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', positions);
+  geometry.setAttribute('color', colors);
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    transparent: true, vertexColors: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending, fog: false,
+  }));
+  mesh.material.forceSinglePass = true;
+  mesh.visible = mesh.frustumCulled = false;
+  function station(i, side, x, z, p, light) {
+    const width = 0.5 + light * 2.4;
+    for (let j = 0; j < 2; j++) {
+      const n = 4 * i + side + 1 + j, offset = j ? width : -width;
+      positions.setXYZ(n, x - p.dy * offset, p.h, z + p.dx * offset);
+      colors.setXYZ(n, light * 0.18, light * 1.55, light * 2.2);
+    }
+  }
+  return { mesh, update(p, time, height) {
+    path.sample(p, time, height);
+    mesh.visible = path.points.length > 1;
+    if (!mesh.visible) return;
+    path.trace(time, station);
+    geometry.setDrawRange(0, (path.points.length - 1) * 12);
+    positions.needsUpdate = colors.needsUpdate = true;
+  } };
+}
+
 const SKIM_R = 18;            // skimmers are one fixed size now
 const WORM_R = 46;            // burrower body radius (visual)
 const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
@@ -390,6 +425,8 @@ export class Renderer {
     r.shadowMap.autoUpdate = false;
 
     this.scene = new THREE.Scene();
+    this.ribbons = engineRibbons();
+    this.scene.add(this.ribbons.mesh);
     this.camera = new THREE.PerspectiveCamera(42, 1, 5, 12000);
     this.camera.layers.enable(DETAIL);
     this.camera.layers.enable(MAIN_ONLY);
@@ -1050,6 +1087,7 @@ export class Renderer {
 
   // ------------------------------------------------------------ world build
   buildWorld(world, map) {
+    this.ribbons.update(null);
     if (this.worldGroup) { this.scene.remove(this.worldGroup); this.worldGroup.traverse(o => o.geometry && o.geometry.dispose()); }
     if (this.reflector) { this.scene.remove(this.reflector); this.reflector.dispose(); this.reflector = null; }
     this.W = world; this.map = map; this.heightCache.clear();
@@ -1821,6 +1859,9 @@ export class Renderer {
           0.5 + Math.random() * 0.4, 1.5 + Math.random() * 2.5 * (R / 20), this.sandCol);
       }
     }
+    const pilot = !this.reduceMotion && !hideSkimmers && me?.role === 0 ? me.s : null;
+    this.ribbons.update(pilot && { id: myId, x: pilot.x, y: pilot.z, a: pilot.a, flags: pilot.flags },
+      T, pilot && pilot.grp.position.y + SKIM_R * 0.24);
     for (const [id, s] of this.players) if (!seen.has(id)) this.dropPlayer(id, s);
 
     // ---- fuel pickups (hidden in the blind view)

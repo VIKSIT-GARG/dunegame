@@ -1,5 +1,6 @@
 // Canvas fallback for machines running WebGL in software. The HUD, visibility
 // rules, input, prediction and snapshots are shared with the 3D renderer.
+import { Exhaust } from './exhaust.js';
 const TAU = Math.PI * 2;
 const hulls = [
   [24,0,-16,-16,-10,0,-16,16],
@@ -112,6 +113,8 @@ export class LiteRenderer {
     // Prefer CPU rasterization here. Routing each primitive through a
     // software WebGL backend is substantially slower on low-end machines.
     this.c = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    this.exhaust = new Exhaust();
+    this.reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.verticalScale = verticalScale;
     this.quality = 'lite';
     this.resScale = 1;
@@ -131,6 +134,7 @@ export class LiteRenderer {
     this.x = this.y = world / 2;
     this.scale = innerHeight / 520;
     this.effects = [];
+    this.exhaust.sample(null);
   }
 
   toScreen(x, y) {
@@ -241,6 +245,23 @@ export class LiteRenderer {
     c.globalAlpha = 1;
     if (blind && me) disc(c, me.x, me.y, ctx.eruptR, ctx.windup ? '#ff552233' : null, ctx.inRange ? '#ff9245' : '#ffce8c99', 2);
 
+    this.exhaust.sample(!blind && !this.reduceMotion && !me?.role ? me : null, now);
+    if (this.exhaust.points.length > 1) {
+      const prev = [];
+      c.save();
+      c.strokeStyle = '#89ffff';
+      c.lineCap = 'round';
+      this.exhaust.trace(now, (i, side, x, y, p, fade) => {
+        const k = side + 1;
+        if (i) {
+          c.globalAlpha = fade;
+          c.lineWidth = 1 + 4 * fade;
+          c.beginPath(); c.moveTo(prev[k], prev[k + 1]); c.lineTo(x, y); c.stroke();
+        }
+        prev[k] = x; prev[k + 1] = y;
+      });
+      c.restore();
+    }
     if (ctx.sand) for (const b of ctx.sand.breaches) drawBreach(c, b, now);
     for (const p of players) {
       if (!visible(p.x, p.y, 75) || (blind && !p.role) || (!blind && p.role)) continue;
