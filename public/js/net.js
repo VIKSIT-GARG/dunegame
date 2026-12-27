@@ -63,6 +63,8 @@ export class Net {
       const pr = prev && prev.players.get(row[0]);
       if (!pr || pr[4] !== row[4]) this.fresh.set(row[0], m.k);
     }
+    // A teleport is a discontinuity even when a wall shortens the jump.
+    for (const ev of m.ev || []) if (ev.k === 'blink') this.fresh.set(ev.id, m.k);
     if (this.fresh.size > 64) for (const [id, k] of this.fresh) if (k < m.k - 300) this.fresh.delete(id);
     this.snaps.push({ time: t, tick: m.k, players });
     while (this.snaps.length > 30) this.snaps.shift();
@@ -92,12 +94,13 @@ export class Net {
     }
     if (this.lastUpdate === null) this.lastUpdate = now;
     const auth = {
-      role: me.role | 0, x: me.x, y: me.y, angle: me.a, fuel: me.fuel || 0, dashT: me.dashT || 0, stun: me.stun || 0,
+      blinks: me.blinks || 0, role: me.role | 0, x: me.x, y: me.y, angle: me.a, fuel: me.fuel || 0, dashT: me.dashT || 0, stun: me.stun || 0,
       vx: me.vx || 0, vy: me.vy || 0, crown: me.crown ? 1 : 0, dusk: me.dusk ? 1 : 0,
     };
     // drop acknowledged inputs, then replay the rest on top of the server state
     while (this.pending.length && this.pending[0].s <= me.ack) this.pending.shift();
     for (const inp of this.pending) {
+      if (inp.w) SIM.blink(auth, inp.a, this.simMap || this.map);
       if (inp.pd && auth.role === 0) SIM.launchDash(auth, inp.a);
       if (inp.pe && auth.role === 1) auth.stun = Math.max(auth.stun, ERUPT_WINDUP);
       SIM.stepPlayer(auth, inp, DT, this.simMap || this.map);
@@ -107,7 +110,7 @@ export class Net {
     this.eruptReady = auth.role === 1 && hunting && me.ecd <= 0 && (me.stun || 0) <= 0 && !this.pending.some(p => p.pe);
     if (this.pred && prevRole === auth.role) {
       const ex = this.pred.x - auth.x, ey = this.pred.y - auth.y;
-      if (ex * ex + ey * ey > 250 * 250) { this.err.x = this.err.y = 0; }   // teleport (respawn): snap
+      if (auth.blinks !== this.pred.blinks || ex * ex + ey * ey > 250 * 250) { this.err.x = this.err.y = 0; }   // teleport (respawn): snap
       else { this.err.x += ex; this.err.y += ey; }
     } else { this.err.x = this.err.y = 0; }   // first state or eaten: snap
     this.pred = auth;
@@ -126,8 +129,15 @@ export class Net {
     this.acc += Math.min(dt, DT * 4);
     while (this.acc + 1e-9 >= DT) {
       this.acc = Math.max(0, this.acc - DT);
-      const inp = { s: ++this.seq, a: input.a, b: !!input.b, brake: !!input.brake, d: !!input.dash, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
-      input.dash = input.flare = input.thump = input.erupt = false;
+      const inp = { s: ++this.seq, a: input.a, b: !!input.b, brake: !!input.brake, d: !!input.dash && !input.blink, w: !!input.blink, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
+      input.dash = input.blink = input.flare = input.thump = input.erupt = false;
+      if (inp.w) {
+        const { x, y } = this.pred;
+        if (SIM.blink(this.pred, inp.a, this.simMap || this.map)) {
+          this.err.x = this.err.y = 0;
+          inp.jump = { x, y, tx: this.pred.x, ty: this.pred.y };
+        }
+      }
       if (inp.d && this.dashReady) {
         SIM.launchDash(this.pred, inp.a);
         this.dashReady = false; inp.pd = true;

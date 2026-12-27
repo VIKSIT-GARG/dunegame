@@ -21,6 +21,9 @@
     DASH_MULT: 3.0,
     DASH_TIME: 0.22,
     DASH_COST: 12,
+    BLINKS: 2,
+    BLINK_RANGE: 240,
+    BLINK_MIN: 48,
     DASH_CD: 2.5,
     SHIELD_CHARGE: 5,
     BRAKE_MULT: 0.25,
@@ -116,6 +119,24 @@
     p.dashT = K.DASH_TIME;
   }
 
+  // Jump over rocks, never into them. Search back along the intended course
+  // and keep the charge if there isn't enough room to get clear.
+  function blink(p, angle, map, range = K.BLINK_RANGE) {
+    if (p.role !== ROLE.SKIMMER || !(p.blinks > 0) || !Number.isFinite(angle)) return false;
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const edge = (coord, dir) => dir === 0 ? Infinity : ((dir > 0 ? K.WORLD : 0) - coord) / dir;
+    const limit = Math.min(range, edge(p.x, dx), edge(p.y, dy));
+    for (let d = limit; d >= K.BLINK_MIN; d -= 4) {
+      const x = clamp(p.x + d * dx, 0, K.WORLD), y = clamp(p.y + d * dy, 0, K.WORLD);
+      if (map.obstacles.some(o => (x - o.x) ** 2 + (y - o.y) ** 2 < (o.r + K.SKIM_RADIUS) ** 2)) continue;
+      p.x = x; p.y = y; p.angle = Math.atan2(dy, dx);
+      p.dashT = 0;
+      p.blinks--;
+      return true;
+    }
+    return false;
+  }
+
   // p: { role, x, y, angle, fuel, dashT, stun, vx, vy, crown, dusk }
   // input: { a: target angle, b: boost held, brake: air brake held }
   // Moves the player one tick. Returns { boosting, braking?, moving }. Fuel is spent here so
@@ -162,5 +183,5 @@
     return out;
   }
 
-  return { K, ROLE, HULLS, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, launchDash, stepPlayer };
+  return { K, ROLE, HULLS, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, launchDash, blink, stepPlayer };
 });

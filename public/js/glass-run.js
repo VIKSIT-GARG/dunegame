@@ -40,7 +40,7 @@ export class GlassRun {
     this.map = map;
     this.best = best;
     this.gates = GATES;
-    this.p = { role: 0, x: START[0], y: START[1], angle: 0, fuel: 100, dashT: 0, stun: 0, vx: 0, vy: 0 };
+    this.p = { role: 0, x: START[0], y: START[1], angle: 0, fuel: 100, blinks: SIM.K.BLINKS, dashT: 0, stun: 0, vx: 0, vy: 0 };
     this.path = [[...START, 0]];
     this.index = 0;
     this.ticks = -2 * HZ;
@@ -68,13 +68,21 @@ export class GlassRun {
   step(input) {
     if (this.done) return;
     this.ticks++;
-    if (this.ticks <= 0) { input.dash = false; return; }
+    if (this.ticks <= 0) { input.blink = input.dash = false; return; }
     this.cooldown = Math.max(0, this.cooldown - 1);
-    if (input.dash && !this.cooldown && this.p.fuel >= SIM.K.DASH_COST) {
+    if (input.blink) {
+      // Land inside the current gate if the jump would pass through it.
+      const { x, y } = this.p, dx = this.target[0] - x, dy = this.target[1] - y;
+      const along = dx * Math.cos(input.a) + dy * Math.sin(input.a);
+      const across = dx * Math.sin(input.a) - dy * Math.cos(input.a);
+      const limit = along > 0 && Math.abs(across) <= RADIUS
+        ? SIM.clamp(along, SIM.K.BLINK_MIN, SIM.K.BLINK_RANGE) : SIM.K.BLINK_RANGE;
+      if (SIM.blink(this.p, input.a, this.map, limit)) this.jump = { x, y, tx: this.p.x, ty: this.p.y };
+    } else if (input.dash && !this.cooldown && this.p.fuel >= SIM.K.DASH_COST) {
       SIM.launchDash(this.p, input.a);
       this.cooldown = Math.round(SIM.K.DASH_CD * HZ);
     }
-    input.dash = false;
+    input.dash = input.blink = false;
     const motion = SIM.stepPlayer(this.p, input, 1 / HZ, this.map);
     this.boosting = motion.boosting;
     if (this.ticks % SAMPLE === 0) this.path.push([Math.round(this.p.x), Math.round(this.p.y), +this.p.angle.toFixed(3)]);

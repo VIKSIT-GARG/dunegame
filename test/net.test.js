@@ -97,3 +97,22 @@ test('late snapshot replays a braked turn and a directional dash exactly once', 
   n.onState({ k: 1, ph: 'drop', me: { ...me, ...afterBrake, a: afterBrake.angle, ack: 1 } }, 3 * dt);
   assert.deepEqual(n.pred, afterDash);
 });
+
+test('teleport prediction replays once per press and never blends a short jump across a rock', async () => {
+  const n = await client();
+  const state = { ...me, blinks: 2, dcd: 1 };
+  n.onState({ k: 1, ph: 'hunt', me: state }, dt);
+  const [press] = n.update(dt, { a: 0, blink: true });
+  assert.equal(press.w, true);
+  assert.equal(press.jump.tx - press.jump.x, SIM.K.BLINK_RANGE);
+  const after = { ...n.pred };
+  assert.equal(after.blinks, 1);
+  n.onState({ k: 2, ph: 'hunt', me: state }, 3 * dt);
+  assert.deepEqual(n.pred, after);
+  n.onState({ k: 3, ph: 'hunt', me: { ...state, ...after, ack: press.s } }, 4 * dt);
+  assert.deepEqual(n.pred, after);
+  assert.deepEqual(n.err, { x: 0, y: 0 });
+  n.onState({ k: 4, p: [[2, 500, 500, 0, 0, 0, 0]] }, 4 * dt);
+  n.onState({ k: 5, p: [[2, 590, 500, 0, 0, 0, 0]], ev: [{ k: 'blink', id: 2 }] }, 5 * dt);
+  assert.equal(n.view(4.5 * dt + 0.1).find(p => p.id === 2).x, 590);
+});
