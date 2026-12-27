@@ -173,12 +173,17 @@ test('client replay of the shared sim matches the server exactly', () => {
   const p = room.addPlayer('me');
   dropBots(room); room.wantedBots = () => 0; room.burrowers = []; room.shards.clear();
   room.spawnShard = () => null;
+  room.stormRadius = () => 1e9;   // this test is about movement: no storm, no eruptions
+  room.erupt = () => {};
+  p.protect = 0;
   const client = { x: p.x, y: p.y, angle: p.angle, shards: p.shards, dashT: 0, vx: 0, vy: 0, relic: false };
   for (let s = 1; s <= 90; s++) {
     const inp = { s, a: Math.sin(s / 9) * 3, b: s % 30 > 20 };
+    // shards come from the server (pickups, boost costs, banking): step the client with the
+    // count the server moved with, i.e. the one before this tick's pickups and banking
+    client.shards = p.shards;
     room.queueInput(p.id, inp);
     room.step(1 / 30);
-    client.shards = p.shards; // shards come from the server (pickups and boost costs)
     SIM.stepSkimmer(client, inp, 1 / 30, room.map);
   }
   assert.strictEqual(p.ack, 90);
