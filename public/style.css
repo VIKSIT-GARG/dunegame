@@ -1,0 +1,63 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden;
+  background: radial-gradient(ellipse at 30% 20%, #6a3a22 0%, #2a160c 55%, #120a06 100%); color: #fff4e0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; user-select: none; }
+canvas#game { display: block; width: 100vw; height: 100vh; cursor: crosshair; position: fixed; inset: 0; }
+.hidden { display: none !important; }
+.dim { opacity: 0.7; }
+.error { color: #ff7a6a; min-height: 1em; }
+
+.panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  background: rgba(30, 18, 8, 0.88); border: 1px solid rgba(255, 210, 150, 0.25);
+  border-radius: 16px; padding: 28px 32px; width: min(420px, 92vw); text-align: center;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); backdrop-filter: blur(4px); }
+h1 { margin: 0 0 6px; letter-spacing: 0.18em; font-size: 30px; color: #ffcf7a; }
+h2 { margin: 0 0 14px; color: #ffcf7a; }
+input { width: 100%; padding: 12px 14px; font-size: 17px; border-radius: 10px; border: 1px solid #7a5a3a;
+  background: #2a1c10; color: #fff; margin: 12px 0 10px; outline: none; }
+input:focus { border-color: #ffcf7a; }
+button { width: 100%; padding: 12px; font-size: 17px; font-weight: 700; border: 0; border-radius: 10px;
+  background: #ff9f3d; color: #2a1406; cursor: pointer; margin-top: 6px; }
+button:hover { filter: brightness(1.1); }
+button.ghost { background: transparent; color: #ffcf7a; border: 1px solid #ffcf7a66; font-weight: 600; }
+#roomInfo { margin: 4px 0; font-size: 15px; }
+#roomCode { color: #ffcf7a; letter-spacing: 0.15em; }
+.howto { margin-top: 16px; font-size: 13px; text-align: left; display: grid; gap: 4px; opacity: 0.85; }
+.howto b { color: #ffcf7a; display: inline-block; min-width: 92px; }
+
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#timer { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); font-size: 30px;
+  font-weight: 800; text-shadow: 0 2px 6px #000a; font-variant-numeric: tabular-nums; }
+#timer.urgent { color: #ff7a4a; }
+#stormWarn { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); color: #ff9f3d;
+  font-weight: 800; letter-spacing: 0.15em; font-size: 14px; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+#leaderboard { position: absolute; top: 12px; right: 12px; background: rgba(20, 12, 5, 0.55);
+  padding: 10px 14px; border-radius: 10px; font-size: 14px; min-width: 170px; }
+#leaderboard .row { display: flex; justify-content: space-between; gap: 12px; }
+#leaderboard .row.me { font-weight: 800; }
+#feed { position: absolute; top: 12px; left: 12px; font-size: 14px; display: grid; gap: 3px; }
+#feed div { background: rgba(20, 12, 5, 0.55); padding: 4px 10px; border-radius: 6px; animation: fade 6s forwards; }
+@keyframes fade { 80% { opacity: 1; } 100% { opacity: 0; } }
+#me { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); font-size: 22px; font-weight: 800;
+  text-shadow: 0 2px 6px #000a; }
+#minimap { position: absolute; bottom: 12px; right: 12px; border-radius: 50%; background: rgba(20, 12, 5, 0.5);
+  border: 1px solid #ffcf7a44; }
+#bottomLeft { position: absolute; bottom: 12px; left: 12px; display: flex; align-items: center; gap: 10px; }
+#copyLink2 { width: auto; padding: 8px 12px; font-size: 13px; margin: 0; pointer-events: auto; background: rgba(20, 12, 5, 0.55); }
+#count { font-size: 13px; opacity: 0.85; text-shadow: 0 1px 4px #000; }
+button.small { padding: 7px; font-size: 13px; margin-top: 10px; }
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.label { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 13px; font-weight: 700; color: #fff4e0;
+  text-shadow: 0 1px 3px #000, 0 0 6px rgba(0,0,0,0.6); will-change: transform; }
+.label.mine { color: #fff; font-size: 14px; }
+
+#death { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); text-align: center;
+  text-shadow: 0 2px 8px #000; font-size: 18px; pointer-events: none; }
+#death .big { font-size: 34px; font-weight: 800; color: #ff9f3d; margin-bottom: 6px; }
+
+#resultsTable { width: 100%; border-collapse: collapse; font-size: 15px; }
+#resultsTable td { padding: 5px 6px; text-align: left; }
+#resultsTable td.n { text-align: right; font-variant-numeric: tabular-nums; }
+#resultsTable tr:first-child td { font-size: 19px; font-weight: 800; color: #ffcf7a; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }

@@ -1,0 +1,18 @@
+{
+  "name": "sandskimmers",
+  "version": "1.0.0",
+  "description": "A quick multiplayer .io-style desert game for playing with friends",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "three": "^0.188.0",
+    "ws": "^8.18.0"
+  }
+}
