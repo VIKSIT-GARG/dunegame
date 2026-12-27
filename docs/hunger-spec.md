@@ -4,7 +4,7 @@ Sandskimmers becomes **The Hunger**: a desert hide-and-hunt. One player starts a
 burrower under the sand. Everyone it eats becomes a burrower too. The last skimmer alive
 when time runs out wins the round. Matches are best of N rounds.
 
-Movement for both roles lives in `src/shared/sim.js` (`stepPlayer`, `launchDash`, constants `K`, `HULLS`, `ROLE`).
+Movement for both roles lives in `src/shared/sim.js` (`stepPlayer`, `launchDash`, `blink`, constants `K`, `HULLS`, `ROLE`).
 It is shared by server and client prediction. Do not add randomness there.
 Skimmers turn at 12 rad/s (a right angle takes four 30 Hz steps). Head-on rock
 collisions divert some blocked movement sideways without changing the requested
@@ -12,7 +12,7 @@ heading. Burrowers turn at 4.2 rad/s and ignore rocks.
 
 Play Now prioritises public rooms in the drop phase. Before last light, a new pilot
 can replace an active bot skimmer whose danger level is zero, with no dash in progress
-and at least 12 fuel. They keep its position, heading, fuel, charge, cooldowns and
+and at least 12 fuel. They keep its position, heading, fuel, shield and teleport charges, cooldowns and
 consumables. They get their chosen hull and start with a fresh score and input queue.
 If no seat qualifies, a new public room opens. Private parties keep their own rules.
 
@@ -29,6 +29,8 @@ Constants (put them in `C` in game.js):
 | FUEL_SMALL / FUEL_BIG | 9 / 24 | fuel per pickup (big = ~1 in 8) |
 | FUEL_PICKUPS | 260 | target pickups on the map (never spawn on glass) |
 | DASH_COST / DASH_CD | 12 / 2.5 | fuel, seconds (Dart recharges in 2 s) |
+| K.BLINKS | 2 | teleports per skimmer per round or solo attempt |
+| K.BLINK_MIN / K.BLINK_RANGE | 48 / 240 | minimum and maximum teleport distance in world units |
 | K.BRAKE_MULT | 0.25 | speed while braking, with double turn rate |
 | K.SHIELD_CHARGE | 5 | charges for a one-hit shield |
 | PICKUP_REACH | 32 | units, increased to 48 for Manta |
@@ -57,6 +59,10 @@ or after the final round `final` -> (party: `lobby`; public: new match `drop`).
   Glass always takes precedence. An unprotected victim becomes a burrower at that spot.
 - Boost or an active dash overrides braking. A dash starts on the requested heading.
   The client predicts an eligible launch and replays its fuel cost once per pending press.
+- A second press within 440 ms requests a teleport. The first press dashes immediately if
+  eligible. A teleport is independent of fuel and cooldown. Both simulations search back
+  along the heading for a landing clear of rocks and inside the arena. A blocked jump
+  keeps the charge. Success ends an active dash and makes the same noise as a dash.
 - Round ends when no skimmers remain (burrowers win) or time runs out (surviving skimmers win;
   if exactly one remains they are "last light survivor").
 - **Noise** (server, each tick, per skimmer): brake 0.1, cruise 0.25, boost 0.7 (Needle 0.45), dash 1.0 (for 0.4 s),
@@ -75,8 +81,8 @@ or after the final round `final` -> (party: `lobby`; public: new match `drop`).
   - Burrower bots steer toward the strongest/nearest ripple from the burrower view, erupt when
     a ripple is within ~60 units; wander otherwise. Never cheat with true skimmer positions.
 
-## Inputs (client -> server), message `{t:'input', s, a, b, brake, d, f, h, e}`
-`s` sequence, `a` target angle, `b` boost held, `brake` brake held, `d` dash pressed, `f` flare pressed,
+## Inputs (client -> server), message `{t:'input', s, a, b, brake, d, w, f, h, e}`
+`s` sequence, `a` target angle, `b` boost held, `brake` brake held, `d` dash pressed, `w` teleport requested, `f` flare pressed,
 `h` thumper pressed, `e` erupt pressed (burrower). Pressed flags are edge-triggered and must
 survive the server's input-queue trimming. Only send movement during active play
 (drop or hunt). The server clears any leftover queue at spawn. A timer and the
@@ -107,15 +113,19 @@ Ripple rules: one per noisy skimmer or thumper per tick, position jittered by
 
 Private `me`: `{ ack, role, x, y, a, vx, vy, dashT, stun, fuel, dcd, flares, thumpers, ecd,
 crown, dusk, alive, score, blind, windup, noise }` with durations in seconds.
-Active skimmers also receive `shield` (0–5, or −1 once spent), remaining `guard` seconds
+Active skimmers also receive `blinks` (remaining teleports), `shield` (0–5, or −1 once spent), remaining `guard` seconds
 during protection, and `danger` in hunts. Danger is 2 inside 160 units, 1 inside 320,
 otherwise 0. Glass mutes it. Exposed hunters recovering from a strike are ignored.
-No submerged hunter identity, bearing or position is included. Hunters instead receive
+Within 520 units, skimmers receive optional `wake` pairs in a flat array [x, y, ...]
+rounded to a 16-unit grid. These anonymous disturbances fade over 1.12 seconds and
+never add a player row or minimap marker. Surfaced hunters use the normal visible
+rows instead. Hunters receive
 `tr` entries with a nearby skimmer's id, approximate position and strength.
 
 Events `ev` (array on the state message, same for both views unless noted):
 - `{k:'warn', id, x, y}` eruption windup started (show crack)
-- `{k:'erupt', id, x, y, hit}`
+- `{k:'erupt', id, x, y, a, hit}` starts the jumping worm animation along heading `a`. Only the strike at (x, y) deals damage.
+- `{k:'blink', id, x, y, tx, ty}` teleport origin and landing point for skimmers only. Remote clients snap to the new position.
 - `{k:'block', id, by}` shield blocked an eruption by the named hunter
 - `{k:'interrupt', id, by, x, y}` the pilot's flare canceled the hunter's windup
 - `{k:'eaten', id, by, x, y}` id became a burrower
@@ -148,7 +158,7 @@ rounds (3|5), startHunters (1|2), sabotage (bool), maxPlayers, reroll`.
 - Lite uses Canvas 2D and the same role-filtered snapshots, HUD and input pipeline as 3D.
 - Steer with WASD, arrows, mouse or one finger. Held directions override pointer movement.
   Hold left mouse, Space or two fingers to boost. Shift or right-click dashes, F flares,
-  and Q deploys a thumper. Burrowers erupt with left click, Space, E or a second finger.
+  and Q deploys a thumper. Double-tap Dash, Shift or right click to teleport. Burrowers erupt with left click, Space, E or a second finger.
 
 Hold X to brake or drag a finger to steer relative to the drag origin. Press G for
 the closest glass rim or tap the minimap to select a pan. Guidance adjusts only the
@@ -157,7 +167,7 @@ input angle, uses the current pan radii and ends on arrival or manual steering.
 ## Glass Run
 `public/js/glass-run.js` runs locally with shared physics and base dash rules.
 A two-second countdown precedes a 120-second course. Passing each gate in sequence
-within 68 units adds 35 fuel and resets dash cooldown. Timing uses 30 Hz simulation
+within 68 units adds 35 fuel and resets dash cooldown. A teleport through the active gate aims for a landing inside the ring. Only restarting the course restores teleport charges. Timing uses 30 Hz simulation
 ticks. The fastest completed run stays in `ss_glass_run_v1` in local storage as
 `{ticks, path}` with a rounded [x, y, angle] sample every three ticks. No ghost,
 race inputs or times are sent to the multiplayer server.
@@ -168,11 +178,12 @@ Unchanged: `buildWorld(world, map)`, `setQuality`, `resize`, `adaptResolution`, 
 `toScreen`, `shake`, `flashOnce`, `burst`, `ring`.
 
 `render(dt, ctx)` where ctx is
-`{ players, shards, state, myId, myRole, roster, ripples, follow, cinematic }`:
+`{ players, shards, state, sand, myId, myRole, roster, ripples, follow, cinematic }`:
 - `players`: interpolated objects `{ id, x, y, a, role, flags, crown }` (as many as the view has).
   Role 0 -> skimmer model (as today). Role 1 -> burrower: only drawn when `flags & 4` (surfaced)
   in skimmer view; in blind view drawn as a glowing under-sand shape.
 - `shards`: Map id -> [x, y, v] fuel pickups (v >= 5 = big). Hidden in blind view.
+- `sand` carries fading wake samples and the articulated body poses from `public/js/sand.js`. Only confirmed eruptions trigger a breach.
 - `state`: latest state message (uses `ph`, `tm`, `ll`, `pr`, `th`, `sk`).
 - `myRole`: 0 or 1. When 1 the renderer switches to the blind look.
 - `ripples`: array of `{ x, y, s }` (s 0..1) from `state.rp`; the renderer animates each as an
@@ -180,5 +191,5 @@ Unchanged: `buildWorld(world, map)`, `setQuality`, `resize`, `adaptResolution`, 
   per state tick, not per frame; `ctx.rippleTick` = state tick number).
 
 New one-shot methods main.js calls on events:
-`warn(x, y)`, `interrupt(x, y)`, `erupt(x, y, hit)`, `eaten(x, y, color)`, `flare(x, y)`, `thump(x, y)`,
+`blink(x, y, tx, ty)`, `warn(x, y)`, `interrupt(x, y)`, `erupt(x, y, hit)`, `eaten(x, y, color)`, `flare(x, y)`, `thump(x, y)`,
 `pickup(x, y, big)`, `blind(seconds)` (own burrower got flared), `setDusk(0..1)`.
