@@ -17,16 +17,16 @@ Everything is generated in code: there are no image or model files.
 
 | Technique | Where you see it |
 |---|---|
-| Procedural instancing | Thousands of pebbles, scrub, crystal clusters, rock and spire variants, fossil ribs, glowing shards, burrower sand trails and sand-burst particles, each drawn as GPU instances from a seeded layout |
-| PBR textures | Sand, sandstone and painted hull plating, with albedo, normal, roughness and metalness maps generated at startup. Rocks use world-space triplanar mapping, so there are no seams. |
-| Planar reflections | All glass pans share one mirror plane, with a ripple-distorted reflection and fresnel |
-| Emissive bloom | Shards, engine nozzles and boost plumes, the burrower warning cracks, its molten throat, and the storm wall |
-| Volumetric light | A ray-marched pass through height fog, using a depth map from the sun, so spires and ribs cut real light shafts in the dust |
-| Color grading | ACES tone mapping, teal shadows and amber highlights, vignette and grain. The grade burns orange in the storm and drains of color when you die. |
+| Procedural instancing | Thousands of pebbles, scrub, wind-swaying dune-crest grass, crystal clusters, rock and spire variants, fossil ribs and glowing shards, all drawn as GPU instances from a seeded layout. Every instance gets its own tint, foliage sways in a vertex shader, and heavy types are split into culled chunks. |
+| PBR textures | Sand, sandstone and painted hull plating, with albedo, normal, roughness and metalness maps generated at startup (1024² on Ultra). Sand grains glint in the low sun, ripples bend around the dunes, hull paint chips along the seams, and rocks have baked cavity AO. Rocks use world-space triplanar mapping, so there are no seams. |
+| Planar reflections | All glass pans share one mirror plane. Using the mirror's depth, the glass blurs each reflection more the further the reflected object is from it. Skimmers cut V-shaped wakes that bend the reflection and catch the sun. |
+| Emissive bloom | A custom dual-filter bloom with a soft-knee threshold and procedural lens dirt. It catches shards (which flare when collected), engine nozzles, white-hot dash plumes, the pulsing relic, the burrower's cracks and throat, and the storm wall. |
+| Volumetric light | A ray-marched pass through wind-blown dust, using a depth map from the sun so spires and ribs cut real light shafts. Accumulating samples over time cuts the noise about 4×, a depth-aware upsample stops halos at edges, and glowing objects light the dust. |
+| Color grading | ACES tone mapping, then one lookup into a 32³ LUT blended from five moods: calm dusk, final minute, storm, victory and death. Chromatic aberration kicks in on dashes and impacts and is off for reduced motion. Vignette and grain finish it. |
 
 **Settings** on the menu has four graphics presets (Low, Medium, High, Ultra). The game picks a starting
 preset from your GPU, and dynamic resolution lowers the render resolution on the fly to hold about 60 fps.
-Low drops the mirror, volumetric and bloom passes and should run on almost anything.
+Low drops the mirror and volumetric passes and uses a 3-level bloom. It should run on almost anything.
 
 ## How to play
 

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { DualBloomPass } from './bloom.js';
+import { MoodLUT } from './grade.js';
 import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
@@ -319,7 +320,7 @@ export class Renderer {
             dens *= (0.35 + 1.0 * nA + 0.45 * nB) * (1.0 + front * 1.3);
             // the storm wall: a thick, reddish band of dust at the storm radius
             float wall = uStormOn * exp(-abs(length(p.xz - uCenter) - uStormR) / 220.0) * exp(-max(p.y, 0.0) / 380.0);
-            dens *= 1.0 + wall * 5.0;
+            dens *= 1.0 + wall * 2.0;
             vec4 lp = uLightVP * vec4(p, 1.0);
             vec3 lc = lp.xyz / lp.w * 0.5 + 0.5;
             float lit = 1.0;
@@ -406,36 +407,44 @@ export class Renderer {
     this.compositePass.uniforms.tVol.value = this.volHist[0].texture;
     this.compositePass.uniforms.tDepth.value = this.sceneRT.depthTexture;
     this.bloomPass = new DualBloomPass({ strength: 0.55, threshold: 1.05, knee: 0.7, levels: 6, dirt: makeLensDirt(256), dirtAmount: 0 });
+    // grading: exposure, white balance and ACES tone mapping stay analytic (they need the HDR
+    // range); everything after is one lookup into a 3D LUT blended from the current moods
+    this.moodLUT = new MoodLUT();
+    this.reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.ca = 0;
+    this.moodW = { final: 0, storm: 0, victory: 0, death: 0 };
     this.gradePass = new ShaderPass({
       uniforms: {
-        tDiffuse: { value: null }, uExposure: { value: 1.0 }, uContrast: { value: 1.08 }, uSat: { value: 1.12 },
-        uShadow: { value: new THREE.Vector3(-0.35, 0.05, 0.45) }, uHigh: { value: new THREE.Vector3(0.45, 0.15, -0.35) },
+        tDiffuse: { value: null }, tLUT: { value: null }, uExposure: { value: 1.0 },
         uWB: { value: new THREE.Vector3(1.03, 1.0, 0.95) }, uVignette: { value: 0.42 }, uGrain: { value: 0.035 },
-        uTime: { value: 0 }, uStorm: { value: 0 }, uDeath: { value: 0 }, uFlash: { value: 0 },
+        uTime: { value: 0 }, uStorm: { value: 0 }, uDeath: { value: 0 }, uFlash: { value: 0 }, uCA: { value: 0 },
       },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying vec2 vUv; uniform sampler2D tDiffuse;
-        uniform float uExposure, uContrast, uSat, uVignette, uGrain, uTime, uStorm, uDeath, uFlash;
-        uniform vec3 uShadow, uHigh, uWB;
+      fragmentShader: `precision highp sampler3D;
+        varying vec2 vUv; uniform sampler2D tDiffuse; uniform sampler3D tLUT;
+        uniform float uExposure, uVignette, uGrain, uTime, uFlash, uCA;
+        uniform vec3 uWB;
         vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
-        float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        float hash(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
         void main(){
-          vec3 c = texture2D(tDiffuse, vUv).rgb * uExposure * uWB;
-          c = mix(c, c * vec3(1.35, 0.78, 0.5), uStorm);                 // storm: burnt orange
-          c = aces(c);
-          vec3 g = pow(c, vec3(1.0 / 2.2));                                // to display space
-          g = (g - 0.5) * uContrast + 0.5;
-          float l = dot(g, vec3(0.2126, 0.7152, 0.0722));
-          g = mix(vec3(l), g, uSat * (1.0 - uDeath * 0.85));
-          g += uShadow * 0.07 * (1.0 - smoothstep(0.0, 0.55, l));          // teal shadows
-          g += uHigh * 0.06 * smoothstep(0.45, 1.0, l);                    // amber highlights
-          g *= mix(1.0, 0.6, uDeath);
-          vec2 q = vUv - 0.5; g *= 1.0 - uVignette * dot(q, q) * 2.0;
+          vec2 q = vUv - 0.5;
+          vec3 c;
+          if (uCA > 0.001) {
+            // chromatic aberration: red and blue split radially, strongest at the edges
+            vec2 off = q * dot(q, q) * uCA * 0.06;
+            c = vec3(texture2D(tDiffuse, vUv + off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - off).b);
+          } else c = texture2D(tDiffuse, vUv).rgb;
+          c = aces(c * uExposure * uWB);
+          vec3 g = pow(c, vec3(1.0 / 2.2));                       // display space
+          const float N = 32.0;
+          g = texture(tLUT, g * ((N - 1.0) / N) + 0.5 / N).rgb;    // sample texel centres
+          g *= 1.0 - uVignette * dot(q, q) * 2.0;
           g = mix(g, vec3(1.0, 0.75, 0.55), uFlash * 0.35);
           g += (hash(vUv * 1000.0 + fract(uTime) * 100.0) - 0.5) * uGrain;
           gl_FragColor = vec4(clamp(g, 0.0, 1.0), 1.0);
         }`,
     });
+    this.gradePass.uniforms.tLUT.value = this.moodLUT.texture;
     this.fxaaPass = new FXAAPass();
     this.composer.addPass(this.compositePass);
     this.composer.addPass(this.bloomPass);
@@ -1200,7 +1209,7 @@ export class Renderer {
       this.particles[this.particles.length - 1] && (this.particles[this.particles.length - 1].floor = y);
     }
   }
-  shake(amount) { this.shakeAmt = Math.max(this.shakeAmt, amount); }
+  shake(amount) { this.shakeAmt = Math.max(this.shakeAmt, amount); this.ca = Math.max(this.ca, Math.min(1, amount / 22)); }
   flashOnce(amount) { this.flash = Math.max(this.flash, amount); }
 
   // ------------------------------------------------------------ per frame
@@ -1449,6 +1458,17 @@ export class Renderer {
     gu.uDeath.value += ((me && !me.alive && state && state.ph === 'playing' ? 1 : 0) - gu.uDeath.value) * k * 0.6;
     this.flash *= Math.exp(-dt * 4);
     gu.uFlash.value = this.flash;
+    // moods: final minute, storm, victory (results screen) and death blend into the LUT
+    const mw = this.moodW, playing = state && state.ph === 'playing';
+    mw.final += ((playing && state.tm <= 60 ? 1 : 0) - mw.final) * k * 0.25;
+    mw.storm = Math.min(1, gu.uStorm.value / 0.85);
+    mw.victory += ((state && state.ph === 'intermission' ? 1 : 0) - mw.victory) * k * 0.3;
+    mw.death = gu.uDeath.value;
+    this.moodLUT.update(mw);
+    // chromatic aberration kicks on dash, eruptions and impacts (off for reduced motion)
+    if (me && me.s.dash) this.ca = Math.max(this.ca, 0.55);
+    this.ca *= Math.exp(-dt * 5);
+    gu.uCA.value = this.reduceMotion ? 0 : this.ca;
     gu.uTime.value = T;
     const vu = this.volMat.uniforms;
     vu.uStorm.value = gu.uStorm.value;
