@@ -833,11 +833,12 @@ let brakeKey = false, brakePointer = false, mouseDown = false, spaceDown = false
 // The first press fires immediately. A second press can teleport even
 // during dash cooldown. Never wait out the double-tap window to move.
 let dashUntil = 0;
-function pressDash() {
+function pressDash(e) {
   if (run ? run.ticks < 0 || run.done : !net.pred || burrowing()) return;
-  const now = performance.now();
+  // Use when the finger landed, even if rendering delayed dispatch.
+  const now = e.timeStamp;
   const charges = (run ? run.p : net.pred).blinks;
-  if (charges > 0 && now <= dashUntil) {
+  if (charges > 0 && dashUntil > 0 && now <= dashUntil) {
     input.blink = true;
     dashUntil = 0;
   } else {
@@ -878,7 +879,7 @@ function point(e) {
 }
 $('game').addEventListener('mousemove', point);
 $('game').addEventListener('mousedown', e => {
-  if (e.button === 2) { if (burrowing()) input.erupt = true; else pressDash(); }
+  if (e.button === 2) { if (burrowing()) input.erupt = true; else pressDash(e); }
   else { mouseDown = true; if (burrowing()) input.erupt = true; }
 });
 $('game').addEventListener('contextmenu', e => e.preventDefault());
@@ -894,7 +895,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
-  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') pressDash();
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') pressDash(e);
   if (e.code === 'KeyG') glide();
   if (e.code === 'KeyF') input.flare = true;
   if (e.code === 'KeyQ') input.thump = true;
@@ -916,9 +917,9 @@ function onAbility(id, apply) {
   button.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     e.preventDefault();
-    apply();
+    apply(e);
   });
-  button.addEventListener('click', e => { if (e.detail === 0) apply(); }); // keyboard / assistive technology
+  button.addEventListener('click', e => { if (e.detail === 0) apply(e); }); // keyboard / assistive technology
 }
 onAbility('abDash', pressDash);
 onAbility('abFlare', () => input.flare = true);

@@ -676,3 +676,10 @@ T('only close skimmers receive coarse underground sand movement, which stops dur
   room.erupt(h);
   assert.strictEqual(room.privateState(near.id).wake, undefined);
 });
+
+test('a horizontal teleport along the bottom edge is not blocked by floating-point drift', () => {
+  const p = { role: ROLE.SKIMMER, x: 600, y: K.WORLD, blinks: 2 };
+  assert.ok(SIM.blink(p, Math.PI, { obstacles: [] }));
+  assert.strictEqual(p.x, 600 - K.BLINK_RANGE);
+  assert.strictEqual(p.y, K.WORLD);
+});

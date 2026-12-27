@@ -124,7 +124,7 @@
   function blink(p, angle, map, range = K.BLINK_RANGE) {
     if (p.role !== ROLE.SKIMMER || !(p.blinks > 0) || !Number.isFinite(angle)) return false;
     const dx = Math.cos(angle), dy = Math.sin(angle);
-    const edge = (coord, dir) => dir === 0 ? Infinity : ((dir > 0 ? K.WORLD : 0) - coord) / dir;
+    const edge = (coord, dir) => Math.abs(dir) < 1e-9 ? Infinity : ((dir > 0 ? K.WORLD : 0) - coord) / dir;
     const limit = Math.min(range, edge(p.x, dx), edge(p.y, dy));
     for (let d = limit; d >= K.BLINK_MIN; d -= 4) {
       const x = clamp(p.x + d * dx, 0, K.WORLD), y = clamp(p.y + d * dy, 0, K.WORLD);
