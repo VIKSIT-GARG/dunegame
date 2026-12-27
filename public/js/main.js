@@ -48,7 +48,8 @@ function guessQuality() {
     const gl = document.createElement('canvas').getContext('webgl2');
     const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
     const name = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
-    if (/Intel|UHD|Iris|Mali|Adreno|PowerVR|SwiftShader|llvmpipe/i.test(name)) return 'medium';
+    if (/SwiftShader|llvmpipe|software/i.test(name)) return 'low';
+    if (/Intel|UHD|Iris|Mali|Adreno|PowerVR/i.test(name)) return 'medium';
   } catch {}
   return 'high';
 }
@@ -849,7 +850,7 @@ function drawRadar(now) {
 }
 
 // ---------- main loop
-let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, warmup = 2;
+let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, nextAdapt = last + 1000;
 const emptyMap = new Map(), noRipples = [];
 // a renderer hiccup must never kill the loop (input, HUD and netcode keep running)
 let renderErrors = 0;
@@ -857,7 +858,7 @@ function safeRender(dt, ctx) {
   try { renderer.render(dt, ctx); } catch (e) { if (renderErrors++ < 3) console.error(e); }
 }
 function frame(now) {
-  const rawMs = now - last;
+  const rawMs = Math.max(0, now - last);
   const dt = Math.min(0.05, rawMs / 1000); last = now;
   const tsec = now / 1000;
   avgMs += (Math.min(rawMs, 100) - avgMs) * 0.05;
@@ -904,8 +905,12 @@ function frame(now) {
       // menu and lobby: slow cinematic drift over the dunes
       safeRender(dt, { players: [], shards: emptyMap, state: null, myId: null, myRole: 0, roster, ripples: noRipples, rippleTick: 0, cinematic: true });
     }
-    warmup -= dt;
-    if (prefs.autoRes && warmup <= 0) renderer.adaptResolution(avgMs);
+    // Use wall time even on a struggling GPU. Reallocating render targets
+    // every frame can itself trigger another burst of slow frames.
+    if (prefs.autoRes && now >= nextAdapt && !document.hidden) {
+      renderer.adaptResolution(avgMs);
+      nextAdapt = now + 350;
+    }
   }
   const showStats = prefs.stats && current === 'game';
   $('stats').classList.toggle('hidden', !showStats);
