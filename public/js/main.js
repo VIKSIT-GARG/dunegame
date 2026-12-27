@@ -1,6 +1,7 @@
 // The Hunger client: menu, party lobby, networking, HUD and input.
 // Rendering lives in renderer.js and lite.js, prediction and interpolation in net.js.
 import { GlassRun, courseMap, drawRun, readRecord, RECORD_KEY, seconds } from './glass-run.js';
+import { SandMotion } from './sand.js';
 import { LiteRenderer } from './lite.js';
 import { Steering, glassHeading, glassObstacles, nearestGlass } from './steering.js';
 import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
@@ -150,7 +151,7 @@ function freshGame() {
   return {
     ph: null, ll: 0, role: 0, rd: 0, rn: 0, huntAt: -1e9, eatenAt: -1e9,
     roundEnd: null, matchEnd: null, blindUntil: 0, prevBlindFlag: false,
-    guide: null, danger: 0, warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
+    sand: new SandMotion(), guide: null, danger: 0, warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
     dusk: 0, duskSent: -1, noise: 0, noiseRaw: 0, dashNoise: 0, pickNoise: 0, pickNoiseV: 0, flareNoise: 0,
     prevDashT: 0, maxThumpers: 0, lowWarned: 0, lastCount: -1, view: [],
   };
@@ -219,6 +220,7 @@ function onState(m) {
   if (m.me?.alive && (!latest?.me?.alive || (m.ph === 'drop' && G.ph !== 'drop'))) resetControls(m.me.a);
   net.onState(m, now);
   latest = m;
+  G.sand.sample(m, now, pansNow(), WORLD);
   if (m.ph === 'lobby' && current === 'game') show('lobby');
   if (m.ph !== 'lobby' && current === 'lobby') show('game');
   const me = m.me || {};
@@ -1248,7 +1250,7 @@ function frame(now) {
         if (target) follow = { x: target.x, y: target.y };
       }
       const worm = wormSense(players);
-      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, recentRipples: G.ripples, rippleTick: G.rpTick, follow,
+      safeRender(dt, { players, sand: G.sand.frame(tsec), shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, recentRipples: G.ripples, rippleTick: G.rpTick, follow,
         tremors: worm.tremors, eruptR: RULES.ERUPT_R, inRange: worm.inRange, windup: (latest && latest.me && latest.me.windup) || 0 });
       drawRadar(tsec);
       drawMinimap(players, tsec);
