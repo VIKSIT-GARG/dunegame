@@ -7,7 +7,7 @@ import * as THREE from 'three';
 export const LUT_SIZE = 32;
 
 const MOODS = {
-  calm:    { contrast: 1.08, sat: 1.12, mul: [1, 1, 1],         lift: 0,     gain: 1,    shadow: [-0.35, 0.05, 0.45], high: [0.45, 0.15, -0.35] },
+  calm:    { contrast: 1.09, sat: 1.08, mul: [1, 1, 1],         lift: 0,     gain: 1,    shadow: [-0.55, 0.19, 0.68], high: [0.52, 0.36, -0.24] },
   final:   { contrast: 1.2,  sat: 1.2,  mul: [1.02, 0.98, 1.0], lift: -0.01, gain: 1.02, shadow: [-0.6, 0.0, 0.85],   high: [0.6, 0.2, -0.35] },
   storm:   { contrast: 1.28, sat: 1.1,  mul: [1.22, 0.86, 0.62], lift: -0.035, gain: 1.0, shadow: [0.25, -0.05, -0.25], high: [0.55, 0.12, -0.45] },
   victory: { contrast: 1.04, sat: 1.22, mul: [1.04, 1.0, 0.94], lift: 0.03,  gain: 1.06, shadow: [-0.15, 0.05, 0.3],  high: [0.7, 0.35, -0.2] },
@@ -29,6 +29,11 @@ function bake(m) {
     const sh = 1 - smooth(0, 0.55, l), hi = smooth(0.45, 1, l);
     c = c.map((v, i) => v + m.shadow[i] * 0.07 * sh + m.high[i] * 0.06 * hi);
     c = c.map(v => m.lift + v * (m.gain - m.lift));
+    // Roll bright sand and exhaust into white smoothly in the two flight
+    // grades. Leave the burrower's thermal palette and end screens independent.
+    if (m === MOODS.calm || m === MOODS.final) {
+      c = c.map(v => v <= 0.82 ? v : 1 - 0.18 * Math.exp((0.82 - v) / 0.18));
+    }
     out[o++] = c[0]; out[o++] = c[1]; out[o++] = c[2];
   }
   return out;
