@@ -772,10 +772,17 @@ const touch = e => {
 };
 for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game').addEventListener(t, touch, { passive: false });
 
-function updateAim() {
+// Keep sending inputs when GPU frames arrive slower than the simulation.
+// Also sample immediately before drawing so each frame sees the latest turn.
+function pumpInput() {
+  if (current !== 'game' || !net.pred || document.hidden) return;
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
   input.a = steering.angle;
+  for (const inp of net.update(performance.now() / 1000, input)) {
+    send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
+  }
 }
+setInterval(pumpInput, 1000 / (2 * SIM.K.TICK_RATE));
 
 // ---------- worm senses
 const noTremors = [];
@@ -870,9 +877,8 @@ function frame(now) {
     const f = window.__ssFake;  // staged scenes for automated screenshots (may carry myRole, ripples, rippleTick)
     if (f) safeRender(dt, { myRole: 0, ripples: noRipples, rippleTick: 0, ...f });
     else if (myId !== null && current === 'game') {
-      updateAim();
-      for (const inp of net.update(dt, input)) send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
-      const players = net.view(tsec);
+      pumpInput();
+      const players = net.view(tsec, input);
       G.view = players;
       updateNoise(dt, tsec);
       // last light: ease the dusk in over a few seconds

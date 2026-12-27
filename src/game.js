@@ -321,6 +321,8 @@ class Room {
     p.x = spot.x; p.y = spot.y; p.vx = p.vy = 0;
     p.angle = rand(-Math.PI, Math.PI);
     p.input = { a: p.angle, b: false };
+    p.queue.length = 0;
+    p.starve = 0;
     p.fuel = K.FUEL_START;
     p.dashT = 0; p.stun = 0; p.windT = 0; p.outT = 0; p.blindT = 0;
     p.dcd = 0; p.ecd = 0;
@@ -353,7 +355,7 @@ class Room {
   // input from a client: { s: seq, a: angle, b: boost, d: dash, f: flare, h: thumper, e: erupt }
   queueInput(id, inp) {
     const p = this.players.get(id);
-    if (!p || p.isBot) return;
+    if (!p || p.isBot || (this.phase !== 'hunt' && this.phase !== 'drop')) return;
     const seq = Number(inp.s) | 0;
     if (seq <= p.ack && p.queue.length === 0 && seq !== 0) return;
     p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, d: !!inp.d, f: !!inp.f, h: !!inp.h, e: !!inp.e });
