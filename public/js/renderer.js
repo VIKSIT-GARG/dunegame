@@ -792,7 +792,7 @@ export class Renderer {
       maw: new THREE.MeshBasicMaterial({ vertexColors: true }),
       exhaust: new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.4, 0.9), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       // dashing plumes run white-hot so the bloom flares around them
-      exhaustDash: new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 8, 4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+      exhaustDash: new THREE.MeshBasicMaterial({ color: new THREE.Color(9, 3.8, 1.2), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
       canopy: new THREE.MeshStandardMaterial({ color: 0x0a1a22, roughness: 0.04, metalness: 0.2, envMapIntensity: 2.5, emissive: 0x0a3040, emissiveIntensity: 0.6 }),
     };
     t.rock.normalMap.repeat.set(3, 3);
@@ -1802,7 +1802,7 @@ export class Renderer {
       s.grp.rotateX(s.bank);
       s.grp.scale.setScalar(R * (s.dash ? 1.08 : 1));
       const hot = s.boost || s.dash;
-      s.nozzleMat.color.copy(s.glowCol).multiplyScalar(s.dash ? 14 : hot ? 9 : 2.5 + Math.sin(T * 20 + id) * 0.3);
+      s.nozzleMat.color.copy(s.glowCol).multiplyScalar(s.dash ? 6 : hot ? 4 : 2.5 + Math.sin(T * 20 + id) * 0.3);
       for (const pl of s.plumes) {
         // stretch the merged plumes from the nozzle plane (x = -0.76), not from the hull centre
         const S = (s.dash ? 2.6 : 1.2) + Math.random() * 0.9, w = s.dash ? 1.4 : 1;
