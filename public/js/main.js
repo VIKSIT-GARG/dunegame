@@ -830,8 +830,8 @@ function drawRadar(now) {
     if (!prev || prev.w < w) best.set(sec, { r, w, d: Math.hypot(r.x - m.x, r.y - m.y) });
   }
   // keep the arrows inside a frame clear of the top banner, bottom HUD and minimap
-  const L = 36, T = 130, Rr = W - 36, B = H - 130;
-  for (const { r, w, d } of best.values()) {
+  const L = 36, T = 130, Rr = W - 36, B = H - 150;
+  for (const { r, w, d } of [...best.values()].sort((x, y) => y.w - x.w).slice(0, 3)) {
     // direction on screen: project a point a little way toward the ripple
     const k = Math.min(1, 300 / Math.max(1, d));
     const q = renderer.toScreen(m.x + (r.x - m.x) * k, m.y + (r.y - m.y) * k, 0);
