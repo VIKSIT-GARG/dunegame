@@ -21,7 +21,7 @@ class Lobby {
   }
 
   // Play Now: the public room with the most humans that still has space,
-  // preferring rooms early in a round or between rounds so you don't land in the final storm.
+  // preferring rooms in the drop or between rounds (joining mid-hunt means spectating until the next drop).
   quickplay() {
     let best = null, bestScore = -Infinity;
     for (const e of this.rooms.values()) {
@@ -29,8 +29,8 @@ class Lobby {
       if (r.mode !== 'public') continue;
       const humans = r.humanCount();
       if (humans >= C.MAX_PLAYERS) continue;
-      const late = r.phase === 'playing' && r.timeLeft < 60;
-      const score = humans * 10 - (late ? 50 : 0) + (r.phase === 'intermission' ? 5 : 0);
+      const late = r.phase === 'hunt' || r.phase === 'final';
+      const score = humans * 10 - (late ? 25 : 0) + (r.phase === 'intermission' || r.phase === 'drop' ? 5 : 0);
       if (score > bestScore) { bestScore = score; best = e; }
     }
     return best || this.entry(new Room(this.newCode('P'), { mode: 'public' }));

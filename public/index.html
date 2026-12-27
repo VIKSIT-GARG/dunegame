@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Sandskimmers</title>
-<meta name="description" content="Skim the glass dunes with your friends. A 5 minute multiplayer browser game.">
+<title>The Hunger</title>
+<meta name="description" content="Something under the sand is listening. A multiplayer hide-and-hunt across the glass dunes.">
 <link rel="stylesheet" href="/style.css">
 <script type="importmap">
 { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
@@ -19,8 +19,8 @@
 
 <!-- ============ main menu ============ -->
 <main id="menu" class="column">
-  <h1 class="wordmark" aria-label="Sandskimmers"><span>Sand</span><span>skimmers</span></h1>
-  <p class="tagline">Skim the glass dunes, bank your shards, and don't stop where the sand trembles.</p>
+  <h1 class="wordmark" aria-label="The Hunger"><span>The</span><span>Hunger</span></h1>
+  <p class="tagline">Something under the sand is listening. Skim quietly, stay fueled, and outlast it. If it eats you, you become it.</p>
 
   <label class="field">
     <span>Your name</span>
@@ -40,8 +40,8 @@
   </div>
 
   <div id="partyInvite" class="invite hidden">You're invited to party <b id="inviteCode"></b></div>
-  <button id="playNow" class="primary">Play now<small>Jump into a match with other players. Bots fill empty spots.</small></button>
-  <button id="party" class="secondary">Party<small>Make a private lobby for friends. You choose the bots.</small></button>
+  <button id="playNow" class="primary">Play now<small>Drop into a hunt with other players. Bots fill empty spots.</small></button>
+  <button id="party" class="secondary">Party<small>Make a private lobby for friends. You choose the rules.</small></button>
 
   <nav class="menuLinks">
     <button id="openHowto" class="link">How to play</button>
@@ -59,17 +59,22 @@
   </div>
   <button id="copyInvite" class="secondary compact">Copy invite link for Discord</button>
 
-  <h2>Skimmers <span id="lobbyCount" class="muted"></span></h2>
+  <h2>Players <span id="lobbyCount" class="muted"></span></h2>
   <ul id="lobbyPlayers" class="roster"></ul>
 
   <h2>Match settings <span id="hostNote" class="muted"></span></h2>
   <form id="settingsForm" class="settings" onsubmit="return false">
+    <div class="row"><span>Rounds</span>
+      <div class="seg" id="setRounds" role="radiogroup" aria-label="Rounds"><button type="button" data-v="3">3</button><button type="button" data-v="5">5</button></div></div>
+    <div class="row"><span>Starting hunters</span>
+      <div class="seg" id="setHunters" role="radiogroup" aria-label="Starting hunters"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    <label class="row"><span>Round length</span>
+      <select id="setRound"><option value="180">3 minutes</option><option value="240">4 minutes</option><option value="300">5 minutes</option><option value="360">6 minutes</option></select></label>
+    <label class="toggle"><input type="checkbox" id="setSabotage"><span>Sabotage <span class="muted">(skimmers get 2 thumpers to fool the Hunger)</span></span></label>
     <label class="toggle"><input type="checkbox" id="setBots"><span>Fill with bots</span></label>
     <label class="row"><span>Bots</span><input type="range" id="setBotCount" min="0" max="7" step="1"><output id="botCountOut">3</output></label>
     <label class="row"><span>Bot skill</span>
       <select id="setDifficulty"><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
-    <label class="row"><span>Round length</span>
-      <select id="setRound"><option value="180">3 minutes</option><option value="240">4 minutes</option><option value="300">5 minutes</option><option value="360">6 minutes</option></select></label>
     <label class="row"><span>Max players</span><input type="range" id="setMax" min="2" max="8" step="1"><output id="maxOut">8</output></label>
     <button id="reroll" class="secondary compact" type="button">New map</button>
   </form>
@@ -85,12 +90,12 @@
 <dialog id="howto">
   <h2>How to play</h2>
   <div class="cards">
-    <article><h3>Steer and grow</h3><p>Your skimmer follows the mouse. Grab glowing shards to grow. Bigger skimmers eat smaller ones on contact.</p></article>
-    <article><h3>Bank on glass</h3><p>Shards you carry can be stolen. Hold still-ish on a glass pan for 2 seconds to bank them. Banked shards are safe and count for your score.</p></article>
-    <article><h3>Dash and pulse</h3><p><kbd>Shift</kbd> or right-click to dash. <kbd>E</kbd> sends a sand pulse that knocks rivals away and makes them spill shards. <kbd>Space</kbd> or hold click to boost.</p></article>
-    <article><h3>Watch the sand</h3><p>Ripples mean a burrower is coming. Relics, meteor showers and frenzies show up mid-round. In the last minute the storm closes in.</p></article>
+    <article><h3>Stay fueled</h3><p>Your skimmer follows the mouse. Fuel burns all the time. Grab the glowing crystals to refill. Out of fuel, you crawl.</p></article>
+    <article><h3>Stay quiet</h3><p>The Hunger is blind. It hears you. Boosting, dashing and pickups are loud. Glass pans halve your noise and it can't swim into them, but they crack in the last minute.</p></article>
+    <article><h3>Read the cracks</h3><p>A glowing crack means it's about to erupt. Get out, or get onto glass. <kbd>Shift</kbd> dash, <kbd>F</kbd> flare blinds it, <kbd>Q</kbd> thumper is a loud decoy.</p></article>
+    <article class="hunger"><h3>Eaten? Hunt.</h3><p>You come back as the Hunger. Follow the ripples, then <kbd>Click</kbd> or <kbd>Space</kbd> to erupt. Eat everyone, or the last skimmers win when time runs out.</p></article>
   </div>
-  <p class="muted">Every 40 shards you pick a perk with <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>.</p>
+  <p class="muted">Hold <kbd>Space</kbd> or the mouse button to boost. <kbd>Tab</kbd> shows the scoreboard. Best score after all rounds wins.</p>
   <form method="dialog"><button class="primary compact">Got it</button></form>
 </dialog>
 
@@ -105,27 +110,38 @@
 </dialog>
 
 <!-- ============ in-game HUD ============ -->
+<div id="blindOut" class="hidden"><div><b>Blinded</b><span id="blindT">3.0</span></div></div>
 <div id="hud" class="hidden">
   <div id="top">
-    <div id="timer">5:00</div>
+    <div id="roundInfo"></div>
+    <div id="timer"></div>
+    <div id="counter"><span class="sk"><b id="cSk">0</b> skimmers</span><i></i><span class="bw"><b id="cBw">0</b> hunger</span></div>
+    <div id="lastLight" class="hidden">Last light. The glass is cracking.</div>
     <div id="banner" class="hidden"></div>
   </div>
-  <div id="leaderboard"></div>
   <div id="feed"></div>
   <div id="stats" class="hidden"></div>
 
-  <div id="perks" class="hidden"></div>
+  <div id="moment" class="hidden"><div class="kicker"></div><div class="big"></div><div class="sub"></div></div>
 
-  <div id="bottom">
-    <div id="score">
-      <div class="carried"><strong id="myCarried">0</strong><span>carried</span></div>
-      <div class="banked"><strong id="myBanked">0</strong><span>banked</span></div>
+  <!-- skimmer -->
+  <div id="skimHud" class="bottomHud hidden">
+    <div class="gauges">
+      <div id="fuel"><div class="lbl"><span>Fuel</span><b id="fuelN">60</b></div><div class="bar"><i id="fuelBar"></i></div></div>
+      <div id="noise"><div class="lbl"><span>Noise</span><b id="noiseTxt">Quiet</b></div><div class="segs" id="noiseSegs"></div></div>
     </div>
-    <div id="abilities">
+    <div class="abilities">
       <button id="abDash" class="ability" aria-label="Dash"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Dash</b><kbd>Shift</kbd></button>
-      <button id="abPulse" class="ability" aria-label="Sand pulse"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Pulse</b><kbd>E</kbd></button>
+      <button id="abFlare" class="ability" aria-label="Flare"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Flare</b><em class="charges"></em><kbd>F</kbd></button>
+      <button id="abThump" class="ability" aria-label="Thumper"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Decoy</b><em class="charges"></em><kbd>Q</kbd></button>
     </div>
-    <div id="perkLine"></div>
+  </div>
+
+  <!-- burrower -->
+  <div id="burrowHud" class="bottomHud hidden">
+    <div class="pack"><b id="packN">1</b><span id="packTxt">alone in the dark</span></div>
+    <button id="abErupt" class="ability big" aria-label="Erupt"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Erupt</b><kbd>Click</kbd></button>
+    <div class="hint" id="burrowHint">Ripples are noise. Loud ones are close to the truth.</div>
   </div>
 
   <canvas id="minimap" width="180" height="180"></canvas>
@@ -133,16 +149,16 @@
     <button id="leaveGame" class="chip">Leave</button>
     <button id="copyLink2" class="chip hidden">Copy invite</button>
     <span id="count"></span>
+    <span class="chip ghost"><kbd>Tab</kbd> scores</span>
   </div>
-</div>
 
-<div id="death" class="hidden">
-  <div class="big" id="deathMsg">Swallowed by the sand</div>
-  <div>Your banked shards are safe. Back in <span id="respawn">3</span>…</div>
+  <div id="scoreboard" class="hidden"><h2>Scoreboard <span id="sbRound" class="muted"></span></h2><table id="sbTable"></table></div>
 </div>
 
 <div id="results" class="hidden">
+  <div class="kicker" id="resultsKicker"></div>
   <h2 id="resultsTitle">Round over</h2>
+  <p id="resultsSub"></p>
   <table id="resultsTable"></table>
   <p class="muted" id="resultsNext"></p>
 </div>

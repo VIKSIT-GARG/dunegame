@@ -1,4 +1,4 @@
-// Sandskimmers client: menu, party lobby, networking, HUD and input.
+// The Hunger client: menu, party lobby, networking, HUD and input.
 // Rendering lives in renderer.js, prediction and interpolation in net.js.
 import { Renderer, PRESETS } from './renderer.js';
 import { Net } from './net.js';
@@ -9,6 +9,10 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const mini = $('minimap'), mctx = mini.getContext('2d');
 const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae', '#3de8d0', '#ff8f3d', '#8fa3ff', '#c8ff5f', '#ff5f5f', '#ffffff'];
 const DEMO_SEED = 0x5a1d;
+const SIM = window.SSSim;
+// rule constants mirrored from docs/hunger-spec.md (HUD only; the server is authoritative)
+const RULES = { DASH_COST: 18, DASH_CD: 2.5, ERUPT_CD: 2.2, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
+const NOISE = { cruise: 0.25, boost: 0.7, dash: 1.0, pick: 0.6, pickBig: 0.9, flare: 1.0, empty: 0.1 };
 
 // ---------- settings (persisted)
 const prefs = {
@@ -34,6 +38,8 @@ try {
   $('error').textContent = 'Your browser could not start WebGL 2. Try a recent Chrome, Edge or Firefox.';
   $('playNow').disabled = $('party').disabled = true;
 }
+// renderer one-shots are new; call them only if this renderer build has them
+const R = (method, ...args) => { if (renderer && typeof renderer[method] === 'function') { try { return renderer[method](...args); } catch (e) { console.error(e); } } };
 function guessQuality() {
   // phones and integrated GPUs start lower; dynamic resolution handles the rest
   if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return 'low';
@@ -63,7 +69,7 @@ function showInvite() {
   $('partyInvite').classList.toggle('hidden', !invitedTo);
   $('inviteCode').textContent = invitedTo || '';
   $('party').firstChild.textContent = invitedTo ? 'Join party' : 'Party';
-  $('party').querySelector('small').textContent = invitedTo ? 'Your friends are waiting in the lobby.' : 'Make a private lobby for friends. You choose the bots.';
+  $('party').querySelector('small').textContent = invitedTo ? 'Your friends are waiting in the lobby.' : 'Make a private lobby for friends. You choose the rules.';
 }
 showInvite();
 const myName = () => { const n = $('name').value.trim() || 'Skimmer'; save('name', n); return n; };
@@ -93,7 +99,7 @@ function show(screen) {
   $('lobby').classList.toggle('hidden', screen !== 'lobby');
   $('hud').classList.toggle('hidden', screen !== 'game');
   if (screen !== 'game') {
-    $('death').classList.add('hidden'); $('results').classList.add('hidden'); $('perks').classList.add('hidden');
+    $('results').classList.add('hidden'); $('blindOut').classList.add('hidden'); $('moment').classList.add('hidden');
     for (const el of $('labels').children) el.style.display = 'none';
   }
   current = screen;
@@ -101,10 +107,21 @@ function show(screen) {
 
 // ---------- networking
 const net = new Net();
-let ws = null, myId = null, mode = null, roomCode = null, WORLD = 2600, map = null, perkInfo = {};
+let ws = null, myId = null, mode = null, roomCode = null, WORLD = 2600, map = null;
 let lobbyState = null, latest = null, leaving = false;
 const roster = new Map();
-let lastCause = '', deathFollow = null;
+
+// per-match client state (reset on welcome / disconnect)
+let G = freshGame();
+function freshGame() {
+  return {
+    ph: null, ll: 0, role: 0, rd: 0, rn: 0, huntAt: -1e9, eatenAt: -1e9,
+    roundEnd: null, matchEnd: null, blindUntil: 0, prevBlindFlag: false,
+    warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
+    dusk: 0, duskSent: -1, noise: 0, noiseRaw: 0, dashNoise: 0, pickNoise: 0, pickNoiseV: 0, flareNoise: 0,
+    prevDashT: 0, maxThumpers: 0, lowWarned: 0, lastCount: -1, view: [],
+  };
+}
 
 function connect(first) {
   $('error').textContent = '';
@@ -117,10 +134,11 @@ function connect(first) {
   sock.onclose = () => {
     if (sock !== ws) return;
     const wasIn = myId !== null;
-    myId = null; latest = null; lobbyState = null; mode = null; net.reset(); roster.clear();
+    myId = null; latest = null; lobbyState = null; mode = null; net.reset(); roster.clear(); G = freshGame();
     show('menu');
     if (wasIn && !leaving) $('error').textContent = 'Lost connection to the server. Pick a mode to play again.';
     leaving = false;
+    R('setDusk', 0);
     if (renderer) renderer.buildWorld(2600, window.SSWorld.generateMap(2600, DEMO_SEED));
     history.replaceState(null, '', invitedTo ? `/r/${invitedTo}` : '/');
   };
@@ -137,8 +155,9 @@ function handle(m) {
     case 'kicked': $('error').textContent = 'The host removed you from the party.'; leaving = true; invitedTo = null; showInvite(); return;
     case 'pong': net.ping = performance.now() - m.c; return;
     case 'welcome':
-      myId = m.id; mode = m.mode; roomCode = m.room; WORLD = m.world; map = m.map; perkInfo = m.perks || {};
+      myId = m.id; mode = m.mode; roomCode = m.room; WORLD = m.world; map = m.map;
       net.reset(); net.myId = myId; net.map = map; net.setShards(m.shards || []);
+      G = freshGame();
       renderer.buildWorld(WORLD, map);
       if (mode === 'party') { invitedTo = roomCode; history.replaceState(null, '', `/r/${roomCode}`); }
       $('copyLink2').classList.toggle('hidden', mode !== 'party');
@@ -148,14 +167,41 @@ function handle(m) {
     case 'roster': roster.clear(); for (const p of m.players) roster.set(p.id, p); updateCount(); return;
     case 'shards': net.setShards(m.all); return;
     case 'lobby': lobbyState = m; renderLobby(); return;
-    case 's':
-      net.onState(m, performance.now() / 1000);
-      latest = m;
-      if (m.ph === 'lobby' && current === 'game') show('lobby');
-      if (m.ph !== 'lobby' && current === 'lobby') show('game');
-      for (const ev of m.ev || []) onEvent(ev);
-      updateHud();
+    case 's': onState(m); return;
   }
+}
+
+function onState(m) {
+  const now = performance.now() / 1000;
+  net.onState(m, now);
+  latest = m;
+  if (m.ph === 'lobby' && current === 'game') show('lobby');
+  if (m.ph !== 'lobby' && current === 'lobby') show('game');
+  const me = m.me || {};
+  const role = me.role | 0;
+  // ripples for the renderer (burrower view only)
+  G.rpView = (m.rp || []).map(r => ({ x: r[0], y: r[1], s: r[2] / 9 }));
+  G.rpTick = m.k;
+  if (role === 1 && m.rp && m.k !== G.lastRippleK) { G.lastRippleK = m.k; onRipples(m.rp, now); }
+
+  G.rd = m.rd; G.rn = m.rn;
+  // events first (they carry the context: eaten, round end...), then derived transitions
+  for (const ev of m.ev || []) onEvent(ev, m);
+  if (G.role !== role) onRoleChange(G.role, role, m);
+  G.role = role;
+  if (G.ph !== m.ph) onPhase(G.ph, m.ph, m);
+  G.ph = m.ph;
+  if (!G.ll && m.ll && m.ph === 'hunt') onLastLight();
+  G.ll = m.ll | 0;
+  // blinded: our own row carries flag 16 in the burrower view
+  const myRow = (m.p || []).find(r => r[0] === myId);
+  const blindFlag = !!(myRow && myRow[5] & 16);
+  const meBlind = role === 1 ? Number(me.blind) || 0 : 0;
+  if ((blindFlag || meBlind > 0) && !G.prevBlindFlag && now > G.blindUntil - 0.5) onBlind(meBlind || RULES.FLARE_BLIND);
+  else if (meBlind > 0) G.blindUntil = now + meBlind;   // keep the countdown honest to the server
+  G.prevBlindFlag = blindFlag || meBlind > 0;
+  if (m.ph === 'drop' && me.thumpers > G.maxThumpers) G.maxThumpers = me.thumpers;
+  updateHud();
 }
 
 function updateCount() {
@@ -164,6 +210,8 @@ function updateCount() {
 }
 
 // ---------- lobby
+const segVal = id => Number(($(id).querySelector('[aria-checked=true]') || {}).dataset?.v);
+function setSeg(id, v) { for (const b of $(id).children) b.setAttribute('aria-checked', Number(b.dataset.v) === Number(v)); }
 function renderLobby() {
   const L = lobbyState; if (!L) return;
   const isHost = L.host === myId, s = L.settings;
@@ -174,6 +222,9 @@ function renderLobby() {
       ${p.id === L.host ? '<span class="tag">host</span>' : ''}${p.ready ? '<span class="ready">ready</span>' : ''}
       ${isHost && p.id !== myId ? `<button data-kick="${p.id}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}</li>`).join('')
     + (s.bots && s.botCount ? `<li><span class="dot" style="background:#7a7a8a"></span><span class="name">${s.botCount} ${s.botCount === 1 ? 'bot' : 'bots'}</span><span class="tag">${s.difficulty}</span></li>` : '');
+  setSeg('setRounds', s.rounds ?? 3);
+  setSeg('setHunters', s.startHunters ?? 1);
+  $('setSabotage').checked = !!s.sabotage;
   $('setBots').checked = s.bots;
   $('setBotCount').value = s.botCount; $('botCountOut').textContent = s.botCount;
   $('setDifficulty').value = s.difficulty;
@@ -181,7 +232,8 @@ function renderLobby() {
   $('setMax').value = s.maxPlayers; $('maxOut').textContent = s.maxPlayers;
   for (const el of $('settingsForm').querySelectorAll('input,select,button')) el.disabled = !isHost;
   $('setBotCount').disabled = $('setDifficulty').disabled = !isHost || !s.bots;
-  $('hostNote').textContent = isHost ? '' : '(the host decides)';
+  $('settingsForm').classList.toggle('locked', !isHost);
+  $('hostNote').textContent = isHost ? '' : '(locked by the host)';
   $('startBtn').classList.toggle('hidden', !isHost);
   $('readyBtn').classList.toggle('hidden', isHost);
   $('lobby').querySelector('.lobbyActions').style.gridTemplateColumns = '1fr';
@@ -195,8 +247,13 @@ function renderLobby() {
 $('lobbyPlayers').onclick = e => { const id = e.target.dataset.kick; if (id) send({ t: 'party:kick', id: Number(id) }); };
 const pushSettings = extra => send({ t: 'party:settings', s: {
   bots: $('setBots').checked, botCount: Number($('setBotCount').value), difficulty: $('setDifficulty').value,
-  roundSeconds: Number($('setRound').value), maxPlayers: Number($('setMax').value), ...extra } });
-for (const id of ['setBots', 'setBotCount', 'setDifficulty', 'setRound', 'setMax']) $(id).onchange = () => pushSettings();
+  roundSeconds: Number($('setRound').value), maxPlayers: Number($('setMax').value),
+  rounds: segVal('setRounds') || 3, startHunters: segVal('setHunters') || 1, sabotage: $('setSabotage').checked, ...extra } });
+for (const id of ['setBots', 'setBotCount', 'setDifficulty', 'setRound', 'setMax', 'setSabotage']) $(id).onchange = () => pushSettings();
+for (const id of ['setRounds', 'setHunters']) $(id).onclick = e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return;
+  setSeg(id, b.dataset.v); sfx.click(); pushSettings();
+};
 $('setBotCount').oninput = () => $('botCountOut').textContent = $('setBotCount').value;
 $('setMax').oninput = () => $('maxOut').textContent = $('setMax').value;
 $('reroll').onclick = () => pushSettings({ reroll: true });
@@ -211,28 +268,33 @@ function copyInvite(btn) {
 $('copyInvite').onclick = () => copyInvite($('copyInvite'));
 $('copyLink2').onclick = () => copyInvite($('copyLink2'));
 
-// ---------- events
-const EVENT_TEXT = {
-  relic: ['A relic surfaced. Carry it to a glass pan for +60.', 'hot'],
-  meteor: ['Glass meteors incoming. The craters are full of shards.', 'hot'],
-  frenzy: ['Burrower frenzy. Keep moving.', 'hot'],
-};
-let bannerTimer = 0;
+// ---------- banners, big moments, feed, floaters
+let bannerTimer = 0, bannerEnd = 0;
 function banner(text, cls = '', secs = 4) {
   const b = $('banner');
   b.textContent = text; b.className = cls;
   b.style.animation = 'none'; void b.offsetWidth; b.style.animation = '';
-  bannerTimer = secs;
+  bannerTimer = secs; bannerEnd = performance.now() / 1000 + secs;
 }
-function feed(html) {
+let momentTimer = 0, momentPrio = 0, momentEnd = 0;
+function moment(cls, kicker, big, sub, secs = 3, prio = 1) {
+  if (momentTimer > 0 && prio < momentPrio) return;
+  const el = $('moment');
+  el.querySelector('.kicker').textContent = kicker || '';
+  el.querySelector('.big').textContent = big || '';
+  el.querySelector('.sub').textContent = sub || '';
+  el.className = cls; void el.offsetWidth; el.classList.add('show');
+  momentTimer = secs; momentPrio = prio; momentEnd = performance.now() / 1000 + secs;
+}
+function feed(html, cls = '') {
   const div = document.createElement('div');
-  div.innerHTML = html;
+  div.innerHTML = html; if (cls) div.className = cls;
   $('feed').prepend(div);
   while ($('feed').children.length > 6) $('feed').lastChild.remove();
   setTimeout(() => div.remove(), 6000);
 }
 function floater(x, y, text, cls) {
-  const p = renderer.toScreen(x, y, 40);
+  const p = renderer && renderer.toScreen(x, y, 40);
   if (!p) return;
   const el = document.createElement('div');
   el.className = 'floater ' + cls; el.textContent = text;
@@ -241,236 +303,481 @@ function floater(x, y, text, cls) {
   $('floaters').appendChild(el);
   setTimeout(() => el.remove(), 900);
 }
-const nameOf = id => (roster.get(id) || { name: '?' }).name;
-const myPos = () => { const s = renderer.players.get(myId); return s ? { x: s.x, y: s.z } : null; };
-const near = (x, y, r = 900) => { const m = myPos(); return m && Math.hypot(m.x - x, m.y - y) < r; };
+const info = id => roster.get(id) || { name: id === myId ? myName() : 'Someone', color: '#ffffff' };
+const nameOf = id => info(id).name;
+const myPos = () => {
+  if (net.pred) return { x: net.pred.x, y: net.pred.y };
+  const p = G.view.find(v => v.id === myId);
+  return p ? { x: p.x, y: p.y } : (latest && latest.me && latest.me.x !== undefined ? { x: latest.me.x, y: latest.me.y } : null);
+};
+const distTo = (x, y) => { const m = myPos(); return m ? Math.hypot(m.x - x, m.y - y) : Infinity; };
+const panOf = x => { const m = myPos(); return m ? Math.max(-1, Math.min(1, (x - m.x) / 700)) : 0; };
+const fall = (d, r) => Math.max(0, 1 - d / r);
+const roundLabel = () => (G.rn ? `Round ${G.rd} of ${G.rn}` : G.rd ? `Round ${G.rd}` : '');
 
-function onEvent(ev) {
-  const me = myPos();
+// ---------- events
+function onEvent(ev, m) {
+  const now = performance.now() / 1000;
   switch (ev.k) {
-    case 'kill': {
-      const victim = renderer.players.get(ev.vid), info = roster.get(ev.vid);
-      if (victim) renderer.burst(victim.x, victim.z, info ? info.color : '#ffffff', 45, 0.9);
-      if (ev.cause === 'eaten') feed(`<b>${esc(ev.by)}</b> ate <b>${esc(ev.v)}</b>`);
-      else if (ev.cause === 'burrower') feed(`<b>${esc(ev.v)}</b> was swallowed by a burrower`);
-      else feed(`<b>${esc(ev.v)}</b> was lost in the storm`);
-      if (ev.vid === myId) {
-        lastCause = ev.cause === 'eaten' ? `Eaten by ${ev.by}` : ev.cause === 'burrower' ? 'Swallowed by the sand' : 'Lost in the storm';
-        sfx.die(); renderer.shake(18);
-        deathFollow = ev.kid || null;
-      } else if (ev.kid === myId) { sfx.eat(); renderer.shake(8); floater(ev.x, ev.y, `Ate ${ev.v}`, 'gain'); }
+    case 'warn': {
+      R('warn', ev.x, ev.y);
+      G.warns.push({ x: ev.x, y: ev.y, t: now });
+      const d = distTo(ev.x, ev.y), p = ev.id === myId ? 0.8 : fall(d, 1100);
+      if (p > 0.05) { sfx.warn(p, panOf(ev.x)); R('shake', 4 * p); }
+      if (G.role === 0 && d < 260 && ev.id !== myId) banner('The sand is cracking under you. Move!', 'hot', 1.6);
       return;
     }
-    case 'join': feed(`${esc(ev.name)} joined`); return;
-    case 'leave': feed(`${esc(ev.name)} left`); return;
-    case 'burrower': feed('<b style="color:#ff9a6a">Another burrower wakes</b>'); return;
-    case 'round': banner('New round. Bank your shards on the glass.', 'cool', 3); return;
-    case 'erupt':
-      if (me) {
-        const d = Math.hypot(ev.x - me.x, ev.y - me.y);
-        if (d < 1000) { renderer.shake(26 * (1 - d / 1000)); renderer.flashOnce(0.6 * (1 - d / 1000)); sfx.rumble(1 - d / 1000); }
+    case 'erupt': {
+      R('erupt', ev.x, ev.y, !!ev.hit);
+      const d = distTo(ev.x, ev.y), p = ev.id === myId ? 1 : fall(d, 1200);
+      if (p > 0.03) { sfx.erupt(p, panOf(ev.x)); R('shake', 26 * p); R('flashOnce', 0.5 * p); }
+      if (ev.id === myId && !ev.hit) banner('Missed. You are exposed for a moment.', 'hot', 1.6);
+      return;
+    }
+    case 'eaten': {
+      const v = info(ev.id);
+      R('eaten', ev.x, ev.y, v.color);
+      G.warns.push({ x: ev.x, y: ev.y, t: now, eat: true });
+      if (ev.id === myId) {
+        G.eatenAt = now; bannerTimer = 0; $('banner').classList.add('hidden');
+        moment('eaten', nameOf(ev.by) ? `Swallowed by ${nameOf(ev.by)}` : '', 'You were eaten', 'Now you hunt', 3.4, 3);
+        $('hud').classList.remove('eatenFx'); void $('hud').offsetWidth; $('hud').classList.add('eatenFx');
+        setTimeout(() => $('hud').classList.remove('eatenFx'), 2700);
+        sfx.eaten(); R('shake', 30); R('flashOnce', 0.9);
+        feed(`You were eaten by <b>${esc(nameOf(ev.by))}</b>`, 'bad');
+      } else if (ev.by === myId) {
+        sfx.feast(); R('shake', 10); floater(ev.x, ev.y, `Ate ${v.name} +3`, 'eat');
+        feed(`You ate <b>${esc(v.name)}</b>`);
+      } else {
+        feed(`<b>${esc(v.name)}</b> was eaten${ev.by != null ? ` by <b>${esc(nameOf(ev.by))}</b>` : ''}`, 'bad');
       }
       return;
-    case 'dash': {
-      const s = renderer.players.get(ev.id);
-      if (s) renderer.ring(s.x, s.z, 40 + s.grp.scale.x, '#ffb070', 0.35, 0.3);
-      if (ev.id === myId) sfx.dash();
+    }
+    case 'flare': {
+      R('flare', ev.x, ev.y);
+      const d = distTo(ev.x, ev.y);
+      if (ev.id === myId) G.flareNoise = now + 0.4;
+      const p = ev.id === myId ? 1 : fall(d, 1400);
+      if (p > 0.03) sfx.flare(p, panOf(ev.x));
+      if (G.role === 1 && d < RULES.FLARE_RADIUS + 20 && now > G.blindUntil) onBlind(RULES.FLARE_BLIND);
+      else if (p > 0.2) R('flashOnce', 0.35 * p);
+      if (ev.id !== myId && G.role === 0) feed(`<b>${esc(nameOf(ev.id))}</b> fired a flare`);
       return;
     }
-    case 'pulse':
-      renderer.ring(ev.x, ev.y, ev.r, '#9cf2ff', 0.55, 0.1);
-      renderer.burst(ev.x, ev.y, '#d8a868', 24, 0.6);
-      if (ev.id === myId || near(ev.x, ev.y, 600)) { sfx.pulse(); renderer.shake(ev.id === myId ? 6 : 10); }
-      return;
-    case 'bank': {
-      const s = renderer.players.get(ev.id);
-      if (s) { renderer.ring(s.x, s.z, 90, '#6fe3ee', 0.7, 0.15); floater(s.x, s.z, `+${ev.n + ev.bonus} banked`, 'bank'); }
-      if (ev.id === myId) sfx.bank(ev.n);
-      if (ev.bonus) feed(`<b>${esc(nameOf(ev.id))}</b> delivered the relic for +${ev.bonus}`);
+    case 'thump': {
+      R('thump', ev.x, ev.y);
+      const p = ev.id === myId ? 1 : fall(distTo(ev.x, ev.y), 900);
+      if (p > 0.05) { sfx.thump(p, panOf(ev.x)); R('shake', 3 * p); }
       return;
     }
-    case 'perk': if (ev.id === myId) sfx.perk(); return;
-    case 'event': {
-      const [text, cls] = EVENT_TEXT[ev.e] || ['Something stirs under the sand', ''];
-      banner(text, cls, 5); sfx.event();
+    case 'pick':
+      R('pickup', ev.x, ev.y, !!ev.big);
+      if (ev.id === myId) { sfx.pickup(!!ev.big); G.pickNoise = now + 0.3; G.pickNoiseV = ev.big ? NOISE.pickBig : NOISE.pick; }
       return;
-    }
-    case 'relic': banner(ev.id === myId ? 'You have the relic. Get to a glass pan.' : `${ev.name} grabbed the relic`, ev.id === myId ? 'cool' : 'hot', 4); return;
-    case 'relicDrop': feed(`${esc(ev.name)} dropped the relic`); return;
-    case 'meteor':
-      renderer.ring(ev.x, ev.y, 140, '#ff9040', 0.6, 0.2);
-      renderer.burst(ev.x, ev.y, '#ffb060', 40, 1.2);
-      if (near(ev.x, ev.y, 800)) { sfx.meteor(); renderer.shake(14); renderer.flashOnce(0.3); }
-      return;
+    case 'roundEnd': G.roundEnd = { ...ev, rd: m.rd, rn: m.rn }; onRoundEnd(G.roundEnd, m); return;
+    case 'matchEnd': G.matchEnd = { ...ev, standings: normStandings(ev.standings || (m.res)) }; onMatchEnd(G.matchEnd); return;
+    case 'join': if (ev.name) feed(`${esc(ev.name)} joined`); return;
+    case 'leave': if (ev.name) feed(`${esc(ev.name)} left`); return;
+    // 'phase' and 'lastlight' are handled from the state fields (ph, ll) so they can't double-fire
   }
 }
 
-// ---------- HUD
-let prevCarried = null, perkShown = '';
+function onPhase(prev, ph, m) {
+  const me = m.me || {};
+  if (ph === 'drop') {
+    G.roundEnd = null; G.matchEnd = null; G.maxThumpers = me.thumpers || 0; G.warns.length = 0; G.ripples.length = 0; G.lowWarned = 0;
+    $('results').classList.add('hidden');
+    moment('skim', roundLabel(), 'The sand is still', `Fill your tank. Something wakes in ${m.tm}s.`, 3.2);
+  } else if (ph === 'hunt') {
+    G.huntAt = performance.now() / 1000;
+    $('results').classList.add('hidden');
+    huntMoment(me.role | 0);
+  } else if (ph === 'final' && !G.matchEnd && m.res) {
+    G.matchEnd = { k: 'matchEnd', standings: normStandings(m.res) }; onMatchEnd(G.matchEnd);
+  } else if (ph === 'intermission' && !G.roundEnd) {
+    onRoundEnd({ winner: (m.sk | 0) > 0 ? 'skimmers' : 'burrowers', survivors: [], crown: null, rd: m.rd, rn: m.rn }, m);
+  }
+}
+function huntMoment(role) {
+  if (role === 1) { moment('hunger', roundLabel(), 'You are the Hunger', 'Follow the ripples. Click or Space to erupt.', 3.6, 2); sfx.hungerRise(); }
+  else { moment('skim', 'You are a skimmer', 'Stay quiet. Stay fueled.', 'It hunts by sound. Glass halves your noise.', 3.4, 2); sfx.tick(true); }
+}
+function onRoleChange(prev, role, m) {
+  const now = performance.now() / 1000;
+  // hunters chosen at the end of drop may switch a tick after the phase does
+  if (role === 1 && now - G.huntAt < 1.5 && now - G.eatenAt > 2) huntMoment(1);
+  if (role === 0) { G.blindUntil = 0; $('blindOut').classList.add('hidden'); }
+}
+function onLastLight() {
+  sfx.lastLight();
+  if (G.role === 1) moment('hunger', 'Last light', 'One minute', 'You are faster now. Feed.', 2.8, 1);
+  else moment('skim', 'Last light', 'One minute', 'The glass is cracking. Hold on.', 2.8, 1);
+}
+function onBlind(secs) {
+  const now = performance.now() / 1000;
+  G.blindUntil = now + secs;
+  R('blind', secs); sfx.blind();
+  banner('Flared! You can\'t hear anything.', 'hot', secs);
+}
+function onRipples(rp, now) {
+  const m = myPos();
+  for (const r of rp) {
+    G.ripples.push({ x: r[0], y: r[1], s: r[2] / 9, t: now });
+    if (m && now > G.blindUntil && r[2] >= 6) {
+      const d = Math.hypot(r[0] - m.x, r[1] - m.y);
+      if (d < 1100) sfx.ping((r[2] / 9) * (0.4 + 0.6 * fall(d, 1100)), panOf(r[0]));
+    }
+  }
+  if (G.ripples.length > 400) G.ripples.splice(0, G.ripples.length - 400);
+}
+
+// ---------- round / match results
+function rosterRows() {
+  const rows = [...roster.values()].map(p => ({ ...p, score: p.id === myId && latest && latest.me && latest.me.score != null ? latest.me.score : (p.score || 0), eats: p.eats || 0 }));
+  return rows.sort((a, b) => b.score - a.score || b.eats - a.eats);
+}
+function nameCell(p) {
+  return `<span class="dot" style="background:${p.color || '#fff'}"></span> ${esc(p.name || '?')}${p.bot ? ' <span class="muted">bot</span>' : ''}${p.crown ? ' <span class="crown" title="Crowned: most eats last round">crown</span>' : ''}`;
+}
+function onRoundEnd(ev, m) {
+  const meSurvived = (ev.survivors || []).includes(myId);
+  const won = ev.winner === 'skimmers' ? meSurvived : G.role === 1;
+  const surv = ev.survivors || [];
+  let title, sub;
+  if (ev.winner === 'skimmers') {
+    title = surv.length === 1 ? `${surv[0] === myId ? 'You' : nameOf(surv[0])} saw last light` : 'The skimmers held out';
+    sub = meSurvived ? (surv.length === 1 ? 'Last light survivor. Nobody else made it.' : `You survived with ${surv.length - 1} other${surv.length === 2 ? '' : 's'}.`)
+      : G.role === 1 ? 'They slipped away. Next round, listen closer.' : 'You did not make it.';
+  } else {
+    title = 'The Hunger fed';
+    sub = G.role === 1 ? 'Nobody is left on the sand.' : 'Every skimmer was swallowed.';
+  }
+  if (ev.crown != null) sub += ` ${ev.crown === myId ? 'You' : nameOf(ev.crown)} earned the crown for most eats.`;
+  const el = $('results');
+  el.className = ev.winner === 'skimmers' ? 'skimmers' : 'burrowers';
+  $('resultsKicker').textContent = ev.rd ? `Round ${ev.rd}${ev.rn ? ` of ${ev.rn}` : ''}` : 'Round over';
+  $('resultsTitle').textContent = title;
+  $('resultsSub').textContent = sub;
+  const rows = rosterRows();
+  $('resultsTable').innerHTML = `<tr class="head"><td></td><td></td><td class="n">eats</td><td class="n">score</td></tr>` + rows.map(p => {
+    const s = surv.includes(p.id);
+    return `<tr class="${p.id === myId ? 'me' : ''}"><td>${nameCell({ ...p, crown: p.id === ev.crown })}</td><td>${s ? '<span class="role s">survived</span>' : ev.winner === 'burrowers' || !surv.length ? '' : '<span class="role h">hunger</span>'}</td><td class="n muted">${p.eats}</td><td class="n">${p.score}</td></tr>`;
+  }).join('');
+  if (won) sfx.win(); else if (ev.winner === 'burrowers') sfx.feed(); else sfx.lose();
+}
+function onMatchEnd(ev) {
+  const st = ev.standings || [];
+  const top = st[0];
+  const el = $('results');
+  el.className = 'final';
+  $('resultsKicker').textContent = 'Match over';
+  $('resultsTitle').textContent = top ? (top[0] === myId ? 'You win the match' : `${nameOf(top[0])} wins the match`) : 'Match over';
+  const myRank = st.findIndex(s => s[0] === myId);
+  $('resultsSub').textContent = myRank >= 0 ? `You finished ${ordinal(myRank + 1)} of ${st.length} with ${st[myRank][1]} points.` : '';
+  $('resultsTable').innerHTML = `<tr class="head"><td></td><td></td><td class="n">eats</td><td class="n">points</td></tr>` + st.map(([id, score], i) => {
+    const p = info(id);
+    return `<tr class="${i === 0 ? 'top' : ''} ${id === myId ? 'me' : ''}"><td class="muted">${i + 1}</td><td>${nameCell(p)}</td><td class="n muted">${p.eats || 0}</td><td class="n">${score}</td></tr>`;
+  }).join('');
+  if (top && top[0] === myId) sfx.win(); else sfx.lose();
+}
+// standings may come as [[id, score]] or [{id, score}]
+const normStandings = res => (Array.isArray(res) ? res : []).map(r => Array.isArray(r) ? r : [r.id, r.score | 0]);
+const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
+
+// ---------- HUD (per state message)
+const fmt = t => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
+$('noiseSegs').innerHTML = '<i></i>'.repeat(10);
 function updateHud() {
   const s = latest;
   if (!s || current !== 'game') return;
-  const mm = Math.floor(s.tm / 60), ss = String(s.tm % 60).padStart(2, '0');
-  $('timer').textContent = s.ph === 'playing' ? `${mm}:${ss}` : '';
-  const storming = s.ph === 'playing' && s.st < WORLD * 0.72 - 1;
-  $('timer').classList.toggle('urgent', storming);
-  if (storming && bannerTimer <= 0) banner('The storm is closing in. Stay inside the ring.', 'hot', 1);
+  const me = s.me || {}, role = me.role | 0, alive = me.alive !== false;
+  const hunt = s.ph === 'hunt', drop = s.ph === 'drop';
+  const spectating = !alive && s.ph !== 'lobby' && s.ph !== 'final' && s.ph !== 'intermission';
+  $('roundInfo').textContent = roundLabel() + (spectating ? ' · spectating until the next round' : drop ? ' · the hunt begins soon' : '');
+  $('timer').textContent = hunt || drop ? fmt(s.tm | 0) : '';
+  $('timer').classList.toggle('urgent', hunt && !!s.ll);
+  $('timer').classList.toggle('drop', drop);
+  $('cSk').textContent = s.sk ?? '-';
+  $('cBw').textContent = s.bw ?? '-';
+  $('counter').classList.toggle('hidden', !(hunt || drop));
+  $('lastLight').classList.toggle('hidden', !(hunt && s.ll));
+  $('lastLight').textContent = role === 1 ? 'Last light. You are faster now.' : 'Last light. The glass is cracking.';
+  if (drop && s.tm <= 3 && s.tm > 0 && s.tm !== G.lastCount) { G.lastCount = s.tm; moment('count', 'The hunt begins in', String(s.tm), '', 0.95, 1); sfx.tick(false); }
 
-  const me = s.p.find(p => p[0] === myId), pm = s.me;
-  if (me) {
-    $('myCarried').textContent = me[4];
-    $('myBanked').textContent = me[9];
-    if (prevCarried !== null && me[4] > prevCarried && me[5]) sfx.pickup(me[4] - prevCarried >= 5);
-    prevCarried = me[4];
+  const showSkim = alive && role === 0 && (hunt || drop), showBurrow = alive && role === 1 && hunt;
+  $('skimHud').classList.toggle('hidden', !showSkim);
+  $('burrowHud').classList.toggle('hidden', !showBurrow);
+  mini.classList.toggle('blind', role === 1);
+  if (showSkim) {
+    const fuel = net.pred ? net.pred.fuel : me.fuel || 0;
+    setFuel(fuel);
+    const dashOk = (me.dcd || 0) <= 0 && fuel >= RULES.DASH_COST && (hunt || drop);
+    setCooldown($('abDash'), me.dcd || 0, RULES.DASH_CD, !dashOk && (me.dcd || 0) <= 0);
+    setCharges($('abFlare'), me.flares | 0, hunt);
+    const thumpers = me.thumpers | 0;
+    const sabotage = lobbyState ? !!lobbyState.settings.sabotage : G.maxThumpers > 0 || thumpers > 0;
+    $('abThump').classList.toggle('hidden', !sabotage);
+    setCharges($('abThump'), thumpers, hunt);
   }
-  if (pm) {
-    setCooldown($('abDash'), pm.dcd, pm.dmax);
-    setCooldown($('abPulse'), pm.pcd, pm.pmax);
-    const key = pm.choices ? pm.choices.join() : '';
-    if (key !== perkShown) {
-      perkShown = key;
-      $('perks').classList.toggle('hidden', !pm.choices);
-      if (pm.choices) {
-        $('perks').innerHTML = `<span class="timer"></span>` + pm.choices.map((id, i) => {
-          const info = perkInfo[id] || { name: id, desc: '' };
-          const lvl = (pm.perks[id] || 0) + 1;
-          return `<button data-pk="${i}"><kbd>${i + 1}</kbd><h3>${esc(info.name)}${lvl > 1 ? ' ' + 'I'.repeat(lvl) : ''}</h3><p>${esc(info.desc)}</p></button>`;
-        }).join('');
-        sfx.perk();
-      }
-    }
-    if (pm.choices) $('perks').querySelector('.timer').textContent = `Pick a perk. Auto-pick in ${pm.ptime}s`;
-    const owned = Object.entries(pm.perks).map(([id, n]) => `<span>${esc((perkInfo[id] || { name: id }).name)}${n > 1 ? ' ×' + n : ''}</span>`).join('');
-    const prog = Math.max(0, Math.min(1, 1 - (pm.next - pm.got) / 40));
-    $('perkLine').innerHTML = owned + `<span class="next" title="Next perk"><i style="width:${(prog * 100) | 0}%"></i></span>`;
+  if (showBurrow) {
+    const st = me.stun || 0;
+    setCooldown($('abErupt'), Math.max(me.ecd || 0, st), RULES.ERUPT_CD, false);
+    $('abErupt').classList.toggle('stunned', st > 0);
+    $('abErupt').querySelector('b').textContent = (me.windup || 0) > 0 ? 'Rising' : st > 0 ? 'Stuck' : 'Erupt';
+    const pack = s.bw | 0;
+    $('packN').textContent = pack;
+    $('packTxt').textContent = pack <= 1 ? 'alone in the dark' : `hunting as a pack of ${pack}`;
+    $('burrowHint').textContent = me.crown ? 'You wear the crown: you swim a little faster.' : s.ll ? 'Last light: you swim faster. Feed.' : 'Ripples are noise. Loud ones sit right on top of the prey.';
   }
-
-  const rows = [...s.p].sort((a, b) => (b[9] + b[4]) - (a[9] + a[4])).slice(0, 8);
-  $('leaderboard').innerHTML = rows.map((p, i) => {
-    const r = roster.get(p[0]) || { name: '?', color: '#fff' };
-    return `<div class="row ${p[0] === myId ? 'me' : ''}"><span class="pos">${i + 1}</span><span class="dot" style="background:${r.color}"></span><span class="nm">${p[6] & 2 ? '◆ ' : ''}${esc(r.name)}</span><span class="bk" title="banked">${p[9] || ''}</span><span class="sc">${p[9] + p[4]}</span></div>`;
-  }).join('');
-
-  const dead = me && !me[5] && s.ph === 'playing';
-  $('death').classList.toggle('hidden', !dead);
-  if (dead) { $('deathMsg').textContent = lastCause || 'Swallowed by the sand'; $('respawn').textContent = me[7]; }
-  else deathFollow = null;
-
-  $('results').classList.toggle('hidden', s.ph !== 'intermission');
-  if (s.ph === 'intermission' && s.res) {
-    const win = s.res[0];
-    $('resultsTitle').textContent = win && win.id === myId ? 'You won the round' : `${win ? win.name : 'Nobody'} won the round`;
-    $('resultsNext').textContent = mode === 'party' ? `Back to the lobby in ${s.tm}s` : `Next round in ${s.tm}s`;
-    $('resultsTable').innerHTML = `<tr class="muted"><td></td><td></td><td class="n">score</td><td class="n">banked</td><td class="n">eats</td></tr>` +
-      s.res.map((r, i) => `<tr class="${r.id === myId ? 'me' : ''}"><td>${i + 1}</td><td><span class="dot" style="background:${r.color}"></span> ${esc(r.name)}${r.bot ? ' <span class="muted">bot</span>' : ''}</td><td class="n">${r.score}</td><td class="n muted">${r.banked}</td><td class="n muted">${r.kills}</td></tr>`).join('');
+  // results stay up through intermission / final
+  const res = (s.ph === 'intermission' && G.roundEnd) || (s.ph === 'final' && (G.matchEnd || G.roundEnd));
+  $('results').classList.toggle('hidden', !res);
+  if (res) {
+    const t = s.tm | 0;
+    $('resultsNext').textContent = s.ph === 'final' ? (mode === 'party' ? `Back to the lobby in ${t}s` : `New match in ${t}s`) : `Next round in ${t}s`;
+  }
+  if (sbOpen) renderScoreboard();
+}
+function setFuel(fuel) {
+  const f = Math.max(0, Math.min(1, fuel / SIM.K.FUEL_MAX));
+  $('fuelBar').style.width = `${(f * 100).toFixed(1)}%`;
+  $('fuelN').textContent = Math.round(fuel);
+  const low = fuel < RULES.FUEL_LOW;
+  $('fuel').classList.toggle('low', low);
+  $('fuel').classList.toggle('empty', fuel <= 0.01);
+  if (latest && latest.ph === 'hunt') {
+    const lvl = fuel <= 0.01 ? 3 : fuel < 8 ? 2 : low ? 1 : 0;
+    if (lvl > G.lowWarned) { sfx.lowFuel(); if (lvl === 1) banner('Fuel low. Find crystals.', 'hot', 2.2); if (lvl === 3) banner('Out of fuel. You are crawling.', 'hot', 2.5); }
+    G.lowWarned = lvl ? Math.max(G.lowWarned, lvl) : 0;
   }
 }
-function setCooldown(btn, cd, max) {
+function setCooldown(btn, cd, max, blocked) {
   const f = max > 0 ? Math.max(0, Math.min(1, cd / max)) : 0;
   btn.querySelector('.cd').style.strokeDashoffset = (119.4 * f).toFixed(1);
   btn.classList.toggle('cooling', f > 0);
-  btn.classList.toggle('ready', f === 0);
+  btn.classList.toggle('ready', f === 0 && !blocked);
+  btn.classList.toggle('spent', !!blocked);
+}
+function setCharges(btn, n, live) {
+  btn.querySelector('.charges').textContent = n;
+  btn.querySelector('.cd').style.strokeDashoffset = n > 0 ? '0' : '119.4';
+  btn.classList.toggle('spent', n <= 0);
+  btn.classList.toggle('ready', n > 0 && live);
+  btn.classList.remove('cooling');
 }
 
-function drawMinimap(players) {
+// noise estimate (local, mirrors the server's noise levels): stealth feedback for skimmers
+function updateNoise(dt, now) {
+  const s = latest; if (!s || !net.pred || net.pred.role !== 0) return;
+  const p = net.pred;
+  if (p.dashT > 0 && G.prevDashT <= 0) G.dashNoise = now + 0.4;
+  G.prevDashT = p.dashT;
+  // local estimate reacts on the same frame; the server's me.noise (when sent) is the truth
+  let n = p.fuel <= 0 ? NOISE.empty : net.boosting ? NOISE.boost : NOISE.cruise;
+  if (now < G.dashNoise) n = Math.max(n, NOISE.dash);
+  if (now < G.pickNoise) n = Math.max(n, G.pickNoiseV);
+  if (now < G.flareNoise) n = Math.max(n, NOISE.flare);
+  const glass = map && SIM.onPan(pansNow(), p.x, p.y);
+  if (glass) n *= 0.5;
+  const sn = s.me && typeof s.me.noise === 'number' ? s.me.noise : null;
+  if (sn !== null) n = Math.max(sn, now < G.dashNoise || now < G.flareNoise ? n : 0);
+  if (s.ph !== 'hunt') n = 0;
+  G.noise += (n - G.noise) * (1 - Math.exp(-dt * (n > G.noise ? 30 : 4)));
+  const lit = Math.round(G.noise * 10);
+  const segs = $('noiseSegs').children;
+  for (let i = 0; i < 10; i++) segs[i].className = i < lit ? `on${i >= 6 ? ' hi' : i >= 3 ? ' mid' : ''}` : '';
+  $('noiseTxt').textContent = G.noise < 0.16 ? 'Whisper' : G.noise < 0.4 ? 'Quiet' : G.noise < 0.75 ? 'Heard' : 'Loud';
+  $('noise').classList.toggle('glass', !!glass);
+  $('noise').classList.toggle('loud', G.noise >= 0.75);
+}
+// pans with their current (cracking) radii
+let pansCache = null, pansKey = null;
+function pansNow() {
+  if (!map) return { pans: [], obstacles: [] };
+  const pr = latest && latest.pr;
+  if (!pr) return map;
+  if (pansKey !== pr) { pansKey = pr; pansCache = { ...map, pans: map.pans.map((p, i) => ({ ...p, r: pr[i] ?? p.r })) }; }
+  return pansCache;
+}
+
+// ---------- scoreboard (hold Tab)
+let sbOpen = false;
+function roleOf(id) {
+  const s = latest; if (!s) return 0;
+  if (id === myId) return G.role;
+  const row = (s.p || []).find(r => r[0] === id);
+  if (row) return row[4];
+  if (s.ph !== 'hunt') return 0;
+  // skimmer view lists every skimmer, burrower view every burrower: a missing row is the other role
+  return G.role === 0 ? 1 : 0;
+}
+function renderScoreboard() {
+  $('sbRound').textContent = roundLabel();
+  const rows = rosterRows();
+  $('sbTable').innerHTML = `<tr class="head"><td></td><td></td><td class="n">eats</td><td class="n">score</td></tr>` + rows.map(p => {
+    const r = roleOf(p.id);
+    return `<tr class="${p.id === myId ? 'me' : ''}"><td>${nameCell(p)}</td><td>${r ? '<span class="role h">hunger</span>' : '<span class="role s">skimmer</span>'}</td><td class="n muted">${p.eats}</td><td class="n">${p.score}</td></tr>`;
+  }).join('');
+}
+function setScoreboard(v) { sbOpen = v; $('scoreboard').classList.toggle('hidden', !v); if (v) renderScoreboard(); }
+
+// ---------- minimap
+function drawMinimap(players, now) {
   if (!latest || !map) return;
-  const S = mini.width, k = S / WORLD, s = latest;
+  const S = mini.width, k = S / WORLD, s = latest, blind = G.role === 1;
+  const pans = pansNow().pans;
   mctx.clearRect(0, 0, S, S);
   mctx.save();
   mctx.beginPath(); mctx.arc(S / 2, S / 2, S / 2, 0, Math.PI * 2); mctx.clip();
-  mctx.fillStyle = 'rgba(217,163,95,0.28)'; mctx.fillRect(0, 0, S, S);
-  mctx.fillStyle = 'rgba(111,227,238,0.6)';
-  for (const p of map.pans) { mctx.beginPath(); mctx.arc(p.x * k, p.y * k, p.r * k, 0, Math.PI * 2); mctx.fill(); }
-  mctx.fillStyle = 'rgba(40,24,30,0.85)';
-  for (const o of map.obstacles) { mctx.beginPath(); mctx.arc(o.x * k, o.y * k, Math.max(1.2, o.r * k), 0, Math.PI * 2); mctx.fill(); }
-  mctx.strokeStyle = 'rgba(255,138,61,0.95)'; mctx.lineWidth = 2;
-  mctx.beginPath(); mctx.arc(S / 2, S / 2, s.st * k, 0, Math.PI * 2); mctx.stroke();
-  const seismic = s.me && s.me.perks && s.me.perks.seismic;
-  for (const b of s.b || []) {
-    const active = b[2] === 'warn' || b[2] === 'erupt';
-    mctx.fillStyle = active ? '#ff4a2a' : 'rgba(90,40,15,0.9)';
-    mctx.beginPath(); mctx.arc(b[0] * k, b[1] * k, active ? 6 : 4, 0, Math.PI * 2); mctx.fill();
-    if (seismic && b[2] === 'roam') { mctx.strokeStyle = '#ff4a2a'; mctx.lineWidth = 1; mctx.beginPath(); mctx.arc(b[4] * k, b[5] * k, b[3] * k, 0, Math.PI * 2); mctx.stroke(); }
+  const dot = (x, y, r, fill) => { mctx.fillStyle = fill; mctx.beginPath(); mctx.arc(x * k, y * k, r, 0, Math.PI * 2); mctx.fill(); };
+  if (!blind) {
+    mctx.fillStyle = 'rgba(217,163,95,0.28)'; mctx.fillRect(0, 0, S, S);
+    for (const p of pans) dot(p.x, p.y, p.r * k, 'rgba(111,227,238,0.6)');
+    for (const o of map.obstacles) dot(o.x, o.y, Math.max(1.2, o.r * k), 'rgba(40,24,30,0.85)');
+    // fuel: tiny embers, the big ones brighter
+    for (const [, sh] of net.shards) dot(sh[0], sh[1], sh[2] >= 5 ? 1.6 : 0.9, sh[2] >= 5 ? 'rgba(255,214,140,0.95)' : 'rgba(255,170,90,0.55)');
+    for (const t of s.th || []) {
+      const r = 4 + 3 * ((now * 3) % 1);
+      mctx.strokeStyle = 'rgba(111,227,238,0.9)'; mctx.lineWidth = 1.2; mctx.beginPath(); mctx.arc(t[0] * k, t[1] * k, r, 0, Math.PI * 2); mctx.stroke();
+    }
+    // recent cracks and eruptions
+    for (const w of G.warns) {
+      const age = now - w.t; if (age > 3) continue;
+      const pulse = 4 + 4 * ((age * 2) % 1);
+      mctx.strokeStyle = `rgba(255,74,42,${(1 - age / 3).toFixed(2)})`; mctx.lineWidth = 2;
+      mctx.beginPath(); mctx.arc(w.x * k, w.y * k, pulse, 0, Math.PI * 2); mctx.stroke();
+    }
+    for (const p of players) {
+      if (p.role === 1) { if (p.flags & 4) { dot(p.x, p.y, 5, '#ff4a2a'); dot(p.x, p.y, 2, '#2a0a04'); } continue; }
+      if (p.id === myId) continue;
+      dot(p.x, p.y, 3, info(p.id).color);
+    }
+  } else {
+    // blind: only the no-go glass, ripples and your pack
+    for (const p of pans) {
+      dot(p.x, p.y, p.r * k, 'rgba(0,0,0,0.85)');
+      mctx.strokeStyle = 'rgba(224,87,59,0.55)'; mctx.lineWidth = 1; mctx.beginPath(); mctx.arc(p.x * k, p.y * k, p.r * k, 0, Math.PI * 2); mctx.stroke();
+    }
+    if (now > G.blindUntil) for (const r of G.ripples) {
+      const age = now - r.t; if (age > 1.2) continue;
+      const a = (1 - age / 1.2) * (0.35 + 0.65 * r.s);
+      mctx.strokeStyle = `rgba(255,200,150,${a.toFixed(2)})`; mctx.lineWidth = 1;
+      mctx.beginPath(); mctx.arc(r.x * k, r.y * k, 1.5 + age * 6 * (0.5 + r.s), 0, Math.PI * 2); mctx.stroke();
+      if (age < 0.15) dot(r.x, r.y, 1.2 + r.s * 1.6, `rgba(255,230,200,${a.toFixed(2)})`);
+    }
+    for (const p of players) if (p.role === 1 && p.id !== myId) {
+      dot(p.x, p.y, 5, 'rgba(255,138,61,0.25)'); dot(p.x, p.y, 2.5, '#ff8a3d');
+    }
   }
-  for (const m of s.met || []) { mctx.strokeStyle = '#ffb060'; mctx.lineWidth = 1.5; mctx.beginPath(); mctx.arc(m[0] * k, m[1] * k, 5, 0, Math.PI * 2); mctx.stroke(); }
-  if (s.rel) {
-    const z = 6 + Math.sin(performance.now() / 300) * 1.2;
-    mctx.fillStyle = '#ffd27a'; mctx.save(); mctx.translate(s.rel[0] * k, s.rel[1] * k); mctx.rotate(Math.PI / 4);
-    mctx.fillRect(-z / 2, -z / 2, z, z); mctx.restore();
-  }
-  for (const p of players) {
-    if (!p.alive) continue;
-    const r = roster.get(p.id) || { color: '#fff' };
-    mctx.fillStyle = r.color;
-    mctx.beginPath(); mctx.arc(p.x * k, p.y * k, p.id === myId ? 5 : 3, 0, Math.PI * 2); mctx.fill();
-    if (p.id === myId) { mctx.strokeStyle = '#fff'; mctx.lineWidth = 1.5; mctx.stroke(); }
+  const m = myPos();
+  if (m && latest.me && latest.me.alive !== false) {
+    mctx.fillStyle = blind ? '#ffd0a8' : info(myId).color;
+    mctx.beginPath(); mctx.arc(m.x * k, m.y * k, 5, 0, Math.PI * 2); mctx.fill();
+    mctx.strokeStyle = '#fff'; mctx.lineWidth = 1.5; mctx.stroke();
   }
   mctx.restore();
 }
 
 // ---------- input
-const input = { a: 0, b: false, dash: false, pulse: false, perk: -1 };
+const input = { a: 0, b: false, dash: false, flare: false, thump: false, erupt: false };
 let mouseX = innerWidth / 2, mouseY = innerHeight / 3, mouseDown = false, spaceDown = false, touchBoost = false;
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
+const burrowing = () => G.role === 1;
 addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
-$('game').addEventListener('mousedown', e => { if (e.button === 2) input.dash = true; else mouseDown = true; });
+$('game').addEventListener('mousedown', e => {
+  if (e.button === 2) { if (burrowing()) input.erupt = true; else input.dash = true; }
+  else { mouseDown = true; if (burrowing()) input.erupt = true; }
+});
 $('game').addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mouseup', e => { if (e.button !== 2) mouseDown = false; });
+addEventListener('blur', () => { mouseDown = spaceDown = false; setScoreboard(false); });
 addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
-  if (e.code === 'Space') { spaceDown = true; e.preventDefault(); }
+  if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
+  if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
+  if (e.repeat) return;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.dash = true;
-  if (e.code === 'KeyE' || e.code === 'KeyQ') input.pulse = true;
-  if (['Digit1', 'Digit2', 'Digit3'].includes(e.code)) input.perk = Number(e.code.slice(-1)) - 1;
+  if (e.code === 'KeyF') input.flare = true;
+  if (e.code === 'KeyQ') input.thump = true;
+  if (e.code === 'KeyE' && burrowing()) input.erupt = true;
 });
-addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; });
-$('perks').addEventListener('click', e => { const b = e.target.closest('[data-pk]'); if (b) input.perk = Number(b.dataset.pk); });
+addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false); });
 $('abDash').addEventListener('click', () => input.dash = true);
-$('abPulse').addEventListener('click', () => input.pulse = true);
+$('abFlare').addEventListener('click', () => input.flare = true);
+$('abThump').addEventListener('click', () => input.thump = true);
+$('abErupt').addEventListener('click', () => input.erupt = true);
 const touch = e => {
   e.preventDefault();
   if (e.touches.length) { mouseX = e.touches[0].clientX; mouseY = e.touches[0].clientY; }
   touchBoost = e.touches.length >= 2;
+  if (e.type === 'touchstart' && e.touches.length >= 2 && burrowing()) input.erupt = true;
 };
 for (const t of ['touchstart', 'touchmove', 'touchend']) $('game').addEventListener(t, touch, { passive: false });
 
 const aimHit = {};
 function updateAim() {
-  const s = renderer.players.get(myId);
+  input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
   const hit = renderer.screenToGround(mouseX, mouseY, aimHit);
-  input.b = mouseDown || spaceDown || touchBoost;
-  if (!s || !hit) return;
+  const m = myPos();
+  if (!m || !hit) return;
   // aim from the predicted position, so steering responds on the very next frame
-  const px = net.pred ? net.pred.x : s.x, py = net.pred ? net.pred.y : s.z;
-  if (Math.hypot(hit.x - px, hit.y - py) > 6) input.a = Math.atan2(hit.y - py, hit.x - px);
+  if (Math.hypot(hit.x - m.x, hit.y - m.y) > 6) input.a = Math.atan2(hit.y - m.y, hit.x - m.x);
 }
 
 // ---------- main loop
 let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, warmup = 2;
-const emptyMap = new Map();
+const emptyMap = new Map(), noRipples = [];
+// a renderer hiccup must never kill the loop (input, HUD and netcode keep running)
+let renderErrors = 0;
+function safeRender(dt, ctx) {
+  try { renderer.render(dt, ctx); } catch (e) { if (renderErrors++ < 3) console.error(e); }
+}
 function frame(now) {
   const rawMs = now - last;
   const dt = Math.min(0.05, rawMs / 1000); last = now;
+  const tsec = now / 1000;
   avgMs += (Math.min(rawMs, 100) - avgMs) * 0.05;
   frames++; fpsT += rawMs;
   if (fpsT > 500) { fps = Math.round(frames * 1000 / fpsT); frames = 0; fpsT = 0; }
-  if (bannerTimer > 0) { bannerTimer -= dt; if (bannerTimer <= 0) $('banner').classList.add('hidden'); else $('banner').classList.remove('hidden'); }
+  // wall-clock timers: a slow frame rate must not stretch banners
+  if (bannerTimer > 0) { bannerTimer = bannerEnd - tsec; $('banner').classList.toggle('hidden', bannerTimer <= 0); }
+  if (momentTimer > 0) {
+    momentTimer = momentEnd - tsec;
+    const el = $('moment');
+    el.classList.remove('hidden');
+    if (momentTimer <= 0.6 && !el.classList.contains('out')) el.classList.add('out');
+    if (momentTimer <= 0) el.classList.add('hidden');
+  }
 
   if (renderer) {
-    const f = window.__ssFake;  // staged scenes for automated screenshots
-    if (f) renderer.render(dt, f);
+    const f = window.__ssFake;  // staged scenes for automated screenshots (may carry myRole, ripples, rippleTick)
+    if (f) safeRender(dt, { myRole: 0, ripples: noRipples, rippleTick: 0, ...f });
     else if (myId !== null && current === 'game') {
       updateAim();
-      for (const inp of net.update(dt, input)) send({ t: 'input', ...inp });
-      const players = net.view(now / 1000);
+      for (const inp of net.update(dt, input)) send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
+      const players = net.view(tsec);
+      G.view = players;
+      updateNoise(dt, tsec);
+      // last light: ease the dusk in over a few seconds
+      const duskTarget = latest && latest.ll && latest.ph === 'hunt' ? 1 : 0;
+      G.dusk += (duskTarget - G.dusk) * (1 - Math.exp(-dt * 0.8));
+      if (Math.abs(duskTarget - G.dusk) < 0.003) G.dusk = duskTarget;
+      if (Math.abs(G.dusk - G.duskSent) > 0.004) { G.duskSent = G.dusk; R('setDusk', G.dusk); }
       let follow = null;
-      if (deathFollow) { const kp = players.find(p => p.id === deathFollow); if (kp) follow = { x: kp.x, y: kp.y }; }
-      renderer.render(dt, { players, shards: net.shards, state: latest, myId, roster, follow });
-      drawMinimap(players);
+      if (latest && latest.me && latest.me.alive === false) {
+        const target = players.find(p => p.role === 0) || players[0];
+        if (target) follow = { x: target.x, y: target.y };
+      }
+      safeRender(dt, { players, shards: net.shards, state: latest, myId, myRole: G.role, roster, ripples: G.rpView, rippleTick: G.rpTick, follow });
+      drawMinimap(players, tsec);
+      // blinded countdown
+      const bl = G.blindUntil - tsec;
+      $('blindOut').classList.toggle('hidden', !(bl > 0 && G.role === 1));
+      if (bl > 0) { $('blindT').textContent = bl.toFixed(1); $('blindOut').style.opacity = Math.min(1, bl / RULES.FLARE_BLIND * 1.2).toFixed(2); }
     } else {
       // menu and lobby: slow cinematic drift over the dunes
-      renderer.render(dt, { players: [], shards: emptyMap, state: null, myId: null, roster, cinematic: true });
+      safeRender(dt, { players: [], shards: emptyMap, state: null, myId: null, myRole: 0, roster, ripples: noRipples, rippleTick: 0, cinematic: true });
     }
     warmup -= dt;
     if (prefs.autoRes && warmup <= 0) renderer.adaptResolution(avgMs);
@@ -483,4 +790,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // for automated checks
-window.__ss = { get renderer() { return renderer; }, get state() { return latest; }, get net() { return net; }, get myId() { return myId; }, PRESETS };
+window.__ss = {
+  get renderer() { return renderer; }, get state() { return latest; }, get net() { return net; }, get myId() { return myId; },
+  get role() { return G.role; }, get game() { return G; }, get input() { return input; }, PRESETS,
+};

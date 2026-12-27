@@ -1,6 +1,7 @@
 // Colour grading baked into 3D LUTs. Each mood is a set of display-space grading
 // parameters; it's baked once into a 32³ table, and the live LUT is a blend of the
-// moods the game is in (calm dusk, final minute, storm, victory, death).
+// moods the game is in (calm dusk, final minute / last light, storm, victory, death,
+// and the burrower's blind view).
 import * as THREE from 'three';
 
 export const LUT_SIZE = 32;
@@ -11,6 +12,8 @@ const MOODS = {
   storm:   { contrast: 1.28, sat: 1.1,  mul: [1.22, 0.86, 0.62], lift: -0.035, gain: 1.0, shadow: [0.25, -0.05, -0.25], high: [0.55, 0.12, -0.45] },
   victory: { contrast: 1.04, sat: 1.22, mul: [1.04, 1.0, 0.94], lift: 0.03,  gain: 1.06, shadow: [-0.15, 0.05, 0.3],  high: [0.7, 0.35, -0.2] },
   death:   { contrast: 1.0,  sat: 0.15, mul: [0.95, 0.98, 1.05], lift: 0,    gain: 0.6,  shadow: [-0.2, 0.0, 0.35],   high: [0, 0, 0] },
+  // the burrower's sense of the world: crushed blacks, cold mids, heat kept in the highlights
+  blind:   { contrast: 1.3,  sat: 0.75, mul: [0.94, 1.0, 1.1], lift: -0.012, gain: 1.04, shadow: [-0.45, 0.2, 0.7], high: [0.5, 0.18, -0.25] },
 };
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
@@ -42,17 +45,18 @@ export class MoodLUT {
     this.texture.minFilter = this.texture.magFilter = THREE.LinearFilter;
     this.texture.wrapS = this.texture.wrapT = this.texture.wrapR = THREE.ClampToEdgeWrapping;
     this.texture.unpackAlignment = 1;
-    this.weights = { final: -1, storm: -1, victory: -1, death: -1 };
-    this.update({ final: 0, storm: 0, victory: 0, death: 0 });
+    this.weights = { final: -1, storm: -1, victory: -1, death: -1, blind: -1 };
+    this.update({ final: 0, storm: 0, victory: 0, death: 0, blind: 0 });
   }
 
-  // weights in 0..1, applied in order on top of calm: final minute, storm, victory, death
+  // weights in 0..1, applied in order on top of calm: final minute, storm, victory, death, blind
   update(w) {
-    const keys = ['final', 'storm', 'victory', 'death'];
+    const keys = ['final', 'storm', 'victory', 'death', 'blind'];
+    for (const k of keys) if (!(w[k] >= 0)) w[k] = 0;
     if (keys.every(k => Math.abs(w[k] - this.weights[k]) < 0.004)) return false;
     keys.forEach(k => { this.weights[k] = w[k]; });
     const B = this.base, d = this.data, n = LUT_SIZE ** 3;
-    const wf = w.final, ws = w.storm, wv = w.victory, wd = w.death;
+    const wf = w.final, ws = w.storm, wv = w.victory, wd = w.death, wb = w.blind;
     for (let i = 0, j = 0, o = 0; i < n; i++, o += 4) {
       for (let ch = 0; ch < 3; ch++, j++) {
         let v = B.calm[j];
@@ -60,6 +64,7 @@ export class MoodLUT {
         if (ws) v += (B.storm[j] - v) * ws;
         if (wv) v += (B.victory[j] - v) * wv;
         if (wd) v += (B.death[j] - v) * wd;
+        if (wb) v += (B.blind[j] - v) * wb;
         d[o + ch] = v <= 0 ? 0 : v >= 1 ? 255 : (v * 255 + 0.5) | 0;
       }
       d[o + 3] = 255;

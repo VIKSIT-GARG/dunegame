@@ -1,6 +1,10 @@
-// Shared skimmer movement, used by the server (authoritative) and the browser
+// Shared movement for The Hunger, used by the server (authoritative) and the browser
 // (client-side prediction). Both must produce identical results for the same input,
 // so keep this file free of randomness and side effects.
+//
+// Two roles share one player shape:
+//   skimmer  (role 0): hovers on the sand, burns fuel, blocked by rocks, fast on glass
+//   burrower (role 1): swims under the sand, ignores rocks, can never enter a glass pan
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -9,19 +13,30 @@
   const K = {
     WORLD: 2600,
     TICK_RATE: 30,
-    BASE_SPEED: 230,
-    BOOST_MULT: 1.75,
+    // skimmer
+    SKIM_RADIUS: 18,
+    SKIM_SPEED: 215,
+    CRAWL_SPEED: 85,           // out of fuel
+    BOOST_MULT: 1.7,
     DASH_MULT: 3.0,
-    DASH_TIME: 0.25,
-    PAN_SPEED_MULT: 1.22,
-    RELIC_SLOW: 0.85,
-    MIN_BOOST_SHARDS: 6,
+    DASH_TIME: 0.22,
+    PAN_SPEED_MULT: 1.18,
+    FUEL_MAX: 100,
+    FUEL_START: 60,
+    FUEL_IDLE: 1.6,            // per second, always (engines idle)
+    FUEL_BOOST: 13,            // extra per second while boosting
+    SKIM_TURN: 6.5,            // rad/s
+    // burrower
+    BURROW_RADIUS: 30,
+    BURROW_SPEED: 236,
+    BURROW_TURN: 4.2,
+    CROWN_MULT: 1.12,          // last round's top eater hunts a little faster
+    DUSK_MULT: 1.15,           // last light: burrowers speed up
     KNOCK_DECAY: 5,
   };
 
+  const ROLE = { SKIMMER: 0, BURROWER: 1 };
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  const radiusFor = s => 16 + Math.sqrt(Math.max(0, s)) * 2.3;
-  const speedFor = s => K.BASE_SPEED * (1 - Math.min(0.45, s / 450));
   function angleDiff(a, b) {
     let d = b - a;
     while (d > Math.PI) d -= Math.PI * 2;
@@ -29,13 +44,12 @@
     return d;
   }
 
-  function onPan(map, x, y) {
-    for (const p of map.pans) if ((x - p.x) ** 2 + (y - p.y) ** 2 < p.r * p.r) return p;
+  function onPan(map, x, y, pad = 0) {
+    for (const p of map.pans) if ((x - p.x) ** 2 + (y - p.y) ** 2 < (p.r + pad) * (p.r + pad)) return p;
     return null;
   }
 
-  function pushOut(map, p) {
-    const R = radiusFor(p.shards) * 0.8;
+  function pushOutRocks(map, p, R) {
     for (const o of map.obstacles) {
       const dx = p.x - o.x, dy = p.y - o.y, min = o.r + R;
       const d2 = dx * dx + dy * dy;
@@ -47,33 +61,76 @@
     }
   }
 
-  // p: { x, y, angle, shards, dashT, relic, vx, vy }   input: { a, b }
-  // Returns true when the skimmer is boosting this step.
-  function stepSkimmer(p, input, dt, map) {
-    const turnRate = 7 - Math.min(3.5, p.shards / 120);
-    if (Number.isFinite(input.a)) {
-      const d = angleDiff(p.angle, input.a);
-      p.angle += clamp(d, -turnRate * dt, turnRate * dt);
-      if (p.angle > Math.PI) p.angle -= Math.PI * 2;
-      if (p.angle < -Math.PI) p.angle += Math.PI * 2;
+  // burrowers can't break through glass: keep their whole body outside every pan
+  function pushOutPans(map, p, R) {
+    for (const pan of map.pans) {
+      const dx = p.x - pan.x, dy = p.y - pan.y, min = pan.r + R;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < min * min) {
+        const d = Math.sqrt(d2) || 0.001;
+        p.x = pan.x + dx / d * min;
+        p.y = pan.y + dy / d * min;
+      }
     }
-    const boosting = !!input.b && p.shards >= K.MIN_BOOST_SHARDS;
-    let mult = boosting ? K.BOOST_MULT : 1;
-    if (p.dashT > 0) { mult = Math.max(mult, K.DASH_MULT); p.dashT = Math.max(0, p.dashT - dt); }
-    if (onPan(map, p.x, p.y)) mult *= K.PAN_SPEED_MULT;
-    if (p.relic) mult *= K.RELIC_SLOW;
-    const speed = speedFor(p.shards) * mult;
-    p.x += (Math.cos(p.angle) * speed + (p.vx || 0)) * dt;
-    p.y += (Math.sin(p.angle) * speed + (p.vy || 0)) * dt;
+  }
+
+  function turn(p, target, rate, dt) {
+    if (!Number.isFinite(target)) return;
+    const d = angleDiff(p.angle, target);
+    p.angle += clamp(d, -rate * dt, rate * dt);
+    if (p.angle > Math.PI) p.angle -= Math.PI * 2;
+    if (p.angle < -Math.PI) p.angle += Math.PI * 2;
+  }
+
+  function knock(p, dt) {
     const decay = Math.exp(-K.KNOCK_DECAY * dt);
     p.vx = (p.vx || 0) * decay; p.vy = (p.vy || 0) * decay;
     if (Math.abs(p.vx) < 1) p.vx = 0;
     if (Math.abs(p.vy) < 1) p.vy = 0;
-    p.x = clamp(p.x, 0, K.WORLD);
-    p.y = clamp(p.y, 0, K.WORLD);
-    pushOut(map, p);
-    return boosting;
   }
 
-  return { K, clamp, radiusFor, speedFor, angleDiff, onPan, pushOut, stepSkimmer };
+  // p: { role, x, y, angle, fuel, dashT, stun, vx, vy, crown, dusk }
+  // input: { a: target angle, b: boost held }
+  // Moves the player one tick. Returns { boosting, moving }. Fuel is spent here so
+  // prediction matches; pickups, dash costs and noise are server-only.
+  function stepPlayer(p, input, dt, map) {
+    const out = { boosting: false, moving: true };
+    if (p.stun > 0) {                     // burrower winding up / stuck after a miss
+      p.stun = Math.max(0, p.stun - dt);
+      out.moving = false;
+      knock(p, dt);
+      return out;
+    }
+    if (p.role === ROLE.BURROWER) {
+      turn(p, input.a, K.BURROW_TURN, dt);
+      let speed = K.BURROW_SPEED;
+      if (p.crown) speed *= K.CROWN_MULT;
+      if (p.dusk) speed *= K.DUSK_MULT;
+      p.x += (Math.cos(p.angle) * speed + (p.vx || 0)) * dt;
+      p.y += (Math.sin(p.angle) * speed + (p.vy || 0)) * dt;
+      knock(p, dt);
+      p.x = clamp(p.x, 0, K.WORLD);
+      p.y = clamp(p.y, 0, K.WORLD);
+      pushOutPans(map, p, K.BURROW_RADIUS);
+      return out;
+    }
+    // skimmer
+    turn(p, input.a, K.SKIM_TURN, dt);
+    const boosting = !!input.b && p.fuel > 1;
+    let speed = p.fuel > 0 ? K.SKIM_SPEED : K.CRAWL_SPEED;
+    if (boosting) speed *= K.BOOST_MULT;
+    if (p.dashT > 0) { speed = Math.max(speed, K.SKIM_SPEED * K.DASH_MULT); p.dashT = Math.max(0, p.dashT - dt); }
+    if (onPan(map, p.x, p.y)) speed *= K.PAN_SPEED_MULT;
+    p.fuel = Math.max(0, p.fuel - (K.FUEL_IDLE + (boosting ? K.FUEL_BOOST : 0)) * dt);
+    p.x += (Math.cos(p.angle) * speed + (p.vx || 0)) * dt;
+    p.y += (Math.sin(p.angle) * speed + (p.vy || 0)) * dt;
+    knock(p, dt);
+    p.x = clamp(p.x, 0, K.WORLD);
+    p.y = clamp(p.y, 0, K.WORLD);
+    pushOutRocks(map, p, K.SKIM_RADIUS);
+    out.boosting = boosting;
+    return out;
+  }
+
+  return { K, ROLE, clamp, angleDiff, onPan, pushOutRocks, pushOutPans, stepPlayer };
 });

@@ -1,375 +1,448 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { Room, C, radiusFor } = require('../src/game');
+const { Room, C } = require('../src/game');
 const SIM = require('../src/shared/sim');
+const { K, ROLE } = SIM;
 const { Lobby } = require('../src/lobby');
 
-function quietRoom(opts) {
-  const room = new Room('TEST', opts);
-  room.shards.clear();
-  room.burrowers = [];
+const DT = 1 / 30;
+
+// deterministic Math.random for a test body (mulberry32)
+function seeded(seed, fn) {
+  const orig = Math.random;
+  let a = seed >>> 0;
+  Math.random = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  try { return fn(); } finally { Math.random = orig; }
+}
+const T = (name, fn) => test(name, () => seeded(1234, fn));
+
+// a party room with bots off, no rocks, one known pan, no pickups
+function quietRoom(settings = {}) {
+  const room = new Room('TEST', { mode: 'party', settings: { bots: false, ...settings } });
   room.map.obstacles = [];
-  room.map.pans = [];
-  room.nextEventIn = 1e9;
+  room.map.pans = [{ x: 600, y: 600, r: 200 }];
+  room.setPanScale(1);
   return room;
 }
-const dropBots = room => { for (const b of [...room.players.values()].filter(x => x.isBot)) room.players.delete(b.id); };
-function solo(room) {
-  const p = room.addPlayer('me');
-  dropBots(room);
-  room.wantedBots = () => 0;
-  p.protect = 0;
-  return p;
+function addHumans(room, n) { const out = []; for (let i = 0; i < n; i++) out.push(room.addPlayer('p' + i)); return out; }
+function clearShards(room) { room.shards.clear(); room.spawnShard = () => null; }
+function startHunt(room) {
+  room.start(room.host);
+  room.timeLeft = DT / 2;
+  room.step(DT);
+  assert.strictEqual(room.phase, 'hunt');
 }
-const steer = (p, a, b = false) => { p.angle = a; p.input = { a, b }; };
+const burrowers = room => [...room.players.values()].filter(p => p.alive && p.role === ROLE.BURROWER);
+const skimmers = room => [...room.players.values()].filter(p => p.alive && p.role === ROLE.SKIMMER);
+const place = (p, x, y, a = 0) => { p.x = x; p.y = y; p.angle = a; p.input = { a, b: false }; p.vx = p.vy = 0; };
 
-// ---------- core rules ----------
-test('Play Now rooms fill with bots up to 8, bots leave as humans join', () => {
-  const room = new Room('A');
-  room.addPlayer('one');
-  assert.strictEqual(room.players.size, C.PUBLIC_FILL);
-  for (let i = 0; i < 3; i++) room.addPlayer('p' + i);
-  assert.strictEqual(room.players.size, C.PUBLIC_FILL);
-  assert.strictEqual([...room.players.values()].filter(p => p.isBot).length, C.PUBLIC_FILL - 4);
-  for (const p of [...room.players.values()].filter(p => !p.isBot)) room.removePlayer(p.id);
-  assert.strictEqual(room.players.size, 0);
-});
-
-test('picking up a shard adds its value', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  steer(p, 0);
-  room.spawnShard(p.x + 5, p.y, 5);
-  const before = p.shards;
-  room.step(1 / 30);
-  assert.ok(p.shards >= before + 5);
-});
-
-test('a much bigger skimmer eats a smaller one on contact', () => {
-  const room = quietRoom();
-  const big = room.addPlayer('big'), small = room.addPlayer('small');
-  dropBots(room); room.wantedBots = () => 0;
-  big.protect = small.protect = 0;
-  big.shards = 200; small.shards = 10;
-  big.x = small.x = 1600; big.y = small.y = 1600;
-  room.step(1 / 30);
-  assert.strictEqual(small.alive, false);
-  assert.strictEqual(big.kills, 1);
-  assert.ok(big.shards > 200);
-});
-
-test('similar sized skimmers bounce past each other', () => {
-  const room = quietRoom();
-  const a = room.addPlayer('a'), b = room.addPlayer('b');
-  dropBots(room); room.wantedBots = () => 0;
-  a.protect = b.protect = 0;
-  a.shards = 50; b.shards = 48;
-  a.x = b.x = 1600; a.y = b.y = 1600;
-  room.step(1 / 30);
-  assert.ok(a.alive && b.alive);
-});
-
-test('burrower eruption kills players inside the warning circle and scatters their shards', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  p.shards = 80;
-  const b = room.makeBurrower();
-  b.x = p.x; b.y = p.y; b.state = 'warn'; b.timer = 0.01;
-  room.burrowers = [b];
-  room.step(1 / 30);
-  assert.strictEqual(p.alive, false);
-  assert.ok(room.shards.size > 14);
-});
-
-test('dead players respawn after the respawn time', () => {
-  const room = quietRoom();
-  const p = room.addPlayer('me');
-  room.kill(p, null, 'storm');
-  for (let i = 0; i < 30 * (C.RESPAWN_TIME + 0.2); i++) room.step(1 / 30);
-  assert.strictEqual(p.alive, true);
-});
-
-test('storm shrinks in the last minute and drains players outside it', () => {
-  const room = quietRoom();
-  const full = room.stormRadius();
-  room.timeLeft = 30;
-  assert.ok(room.stormRadius() < full);
-  const p = solo(room);
-  p.x = 10; p.y = 10; p.shards = 50;
-  room.step(0.5);
-  assert.ok(p.shards < 50);
-});
-
-test('round ends with results sorted by banked + carried, then a new round starts', () => {
-  const room = new Room('R');
-  room.addPlayer('me');
-  [...room.players.values()][1].banked = 99;
-  room.timeLeft = 0.01;
-  room.step(1 / 30);
-  assert.strictEqual(room.phase, 'intermission');
-  assert.ok(room.lastResults.length >= 1);
-  assert.ok(room.lastResults[0].score >= 99);
-  for (let i = 1; i < room.lastResults.length; i++) assert.ok(room.lastResults[i - 1].score >= room.lastResults[i].score);
-  room.timeLeft = 0.01;
-  room.step(1 / 30);
-  assert.strictEqual(room.phase, 'playing');
-  assert.strictEqual(room.timeLeft, C.ROUND_TIME);
-});
-
-test('a full simulated round with bots (abilities, banking, events) runs without errors', () => {
-  const room = new Room('SIM');
-  const me = room.addPlayer('me');
-  let sawEvent = false, sawBank = false, sawPulse = false;
-  for (let i = 0; i < 30 * C.ROUND_TIME; i++) {
-    room.step(1 / 30);
-    for (const e of room.events) { if (e.k === 'event') sawEvent = true; if (e.k === 'bank') sawBank = true; if (e.k === 'pulse') sawPulse = true; }
-    room.events.length = 0;
-    room.sharedState(); room.clearDeltas();
+// ---------- matchmaking / lobby ----------
+test('Play Now fills to 8 with bots; a 9th human goes to another room', () => {
+  const lobby = new Lobby();
+  const e = lobby.quickplay();
+  e.room.addPlayer('one');
+  assert.strictEqual(e.room.players.size, C.PUBLIC_FILL);
+  for (let i = 0; i < 7; i++) {
+    const e2 = lobby.quickplay();
+    assert.strictEqual(e2, e);
+    e2.room.addPlayer('p' + i);
+    assert.strictEqual(e.room.players.size, C.PUBLIC_FILL);
   }
+  assert.strictEqual(e.room.humanCount(), 8);
+  assert.strictEqual([...e.room.players.values()].filter(p => p.isBot).length, 0);
+  assert.notStrictEqual(lobby.quickplay(), e);
+});
+
+test('party: only the host changes settings and starts; bots off means 0 bots; settings are validated', () => {
+  const room = new Room('PTY', { mode: 'party' });
+  const host = room.addPlayer('host'), guest = room.addPlayer('guest');
+  assert.strictEqual(room.phase, 'lobby');
+  assert.strictEqual(room.players.size, 2);
+  assert.strictEqual(room.applySettings(guest.id, { rounds: 5 }), false);
+  assert.strictEqual(room.start(guest.id), false);
+  assert.ok(room.applySettings(host.id, { rounds: 5, startHunters: 2, sabotage: false, roundSeconds: 300, bots: false }));
+  assert.strictEqual(room.settings.rounds, 5);
+  assert.strictEqual(room.settings.startHunters, 2);
+  assert.strictEqual(room.settings.sabotage, false);
+  room.applySettings(host.id, { rounds: 4, startHunters: 3, sabotage: 'yes', roundSeconds: 999, maxPlayers: 50 });
+  assert.strictEqual(room.settings.rounds, 5);
+  assert.strictEqual(room.settings.startHunters, 2);
+  assert.strictEqual(room.settings.sabotage, false);
+  assert.strictEqual(room.settings.roundSeconds, 300);
+  assert.strictEqual(room.settings.maxPlayers, 8);
+  assert.ok(room.start(host.id));
+  assert.strictEqual(room.phase, 'drop');
+  assert.strictEqual([...room.players.values()].filter(p => p.isBot).length, 0);
+  // no thumpers without sabotage
+  assert.strictEqual(host.thumpersLeft, 0);
+  room.toLobby();
+  room.applySettings(host.id, { bots: true, botCount: 3 });
+  room.start(host.id);
+  assert.strictEqual([...room.players.values()].filter(p => p.isBot).length, 3);
+});
+
+// ---------- round flow ----------
+T('drop -> hunt makes exactly startHunters burrowers, far from every skimmer', () => {
+  for (const n of [1, 2]) {
+    const room = quietRoom({ startHunters: n });
+    room.map.pans = [];
+    room.setPanScale(1);
+    addHumans(room, 6);
+    room.start(room.host);
+    assert.strictEqual(room.phase, 'drop');
+    assert.strictEqual(burrowers(room).length, 0);
+    for (let i = 0; i < Math.ceil(C.DROP_TIME * 30) + 1; i++) room.step(DT);
+    assert.strictEqual(room.phase, 'hunt');
+    assert.strictEqual(burrowers(room).length, n);
+    for (const b of burrowers(room)) for (const s of skimmers(room)) {
+      assert.ok(Math.hypot(b.x - s.x, b.y - s.y) >= C.HUNTER_MIN_DIST - 30, 'hunter spawned too close');
+    }
+  }
+});
+
+T('an eruption converts a skimmer at the spot and scores 3', () => {
+  const room = quietRoom();
+  addHumans(room, 3);
+  startHunt(room);
+  const hunter = burrowers(room)[0], [prey, other] = skimmers(room);
+  place(hunter, 1500, 1500); place(prey, 1530, 1500); place(other, 2300, 2300);
+  room.queueInput(hunter.id, { s: 1, a: 0, e: true });
+  room.step(DT);
+  assert.ok(hunter.windT > 0 && hunter.stun > 0);
+  const sv = room.sharedViews();
+  assert.ok(sv.skim.ev.some(e => e.k === 'warn' && e.id === hunter.id));
+  for (let i = 0; i < 25; i++) { prey.x = 1530; prey.y = 1500; room.step(DT); }
+  assert.strictEqual(prey.role, ROLE.BURROWER);
+  assert.ok(Math.abs(prey.x - 1530) < 20);
+  assert.strictEqual(hunter.score, 3);
+  assert.strictEqual(hunter.eats, 1);
+  const ev = room.sharedViews().burrow.ev;
+  assert.ok(ev.some(e => e.k === 'eaten' && e.id === prey.id && e.by === hunter.id));
+  assert.ok(ev.some(e => e.k === 'erupt' && e.hit === 1));
+  assert.strictEqual(room.phase, 'hunt');
+  // eat the last skimmer -> burrowers win, every burrower +3
+  place(other, 1000, 2000); place(hunter, 1000, 2000);
+  hunter.ecd = 0; hunter.stun = 0;
+  room.queueInput(hunter.id, { s: 2, a: 0, e: true });
+  for (let i = 0; i < 25; i++) { other.x = 1000; other.y = 2000; room.step(DT); }
   assert.strictEqual(room.phase, 'intermission');
-  assert.ok(sawEvent, 'a map event happened');
-  assert.ok(sawBank, 'bots banked shards');
-  assert.ok(sawPulse, 'bots used Sand Pulse');
-  assert.ok(Array.isArray(room.sharedState().p));
-  assert.ok(room.privateState(me.id));
+  const end = room.sharedViews().skim.ev.find(e => e.k === 'roundEnd');
+  assert.strictEqual(end.winner, 'burrowers');
+  assert.strictEqual(hunter.score, 3 + 3 + C.PTS_BURROWER_WIN);
+  assert.strictEqual(prey.score, C.PTS_BURROWER_WIN);
 });
 
-test('same room code always produces the same map, different codes differ', () => {
-  const a = new Room('ABCD').map, b = new Room('ABCD').map, c = new Room('WXYZ').map;
-  assert.deepStrictEqual(a, b);
-  assert.notDeepStrictEqual(a, c);
-  assert.ok(a.pans.length >= 3 && a.obstacles.length >= 20);
-});
-
-test('skimmers cannot pass through rocks', () => {
+T('a skimmer on glass survives an eruption; the miss stuns the burrower', () => {
   const room = quietRoom();
-  const p = solo(room);
-  room.map.obstacles = [{ x: 1000, y: 1000, r: 40, kind: 'rock', h: 40, rot: 0 }];
-  p.x = 900; p.y = 1000; steer(p, 0);
-  for (let i = 0; i < 60; i++) room.step(1 / 30);
-  assert.ok(Math.hypot(p.x - 1000, p.y - 1000) >= 40 + radiusFor(p.shards) * 0.8 - 0.01);
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  const hunter = burrowers(room)[0];
+  const [prey, other] = [a, b, c].filter(p => p !== hunter);
+  place(hunter, 600 + 200 + K.BURROW_RADIUS + 1, 600);  // just outside the pan
+  place(prey, 600 + 190, 600);                          // on glass, 41 units away
+  place(other, 2000, 2000);
+  room.queueInput(hunter.id, { s: 1, a: 0, e: true });
+  const ticks = Math.ceil(C.ERUPT_WINDUP / DT) + 2;   // just past the eruption
+  for (let i = 0; i < ticks; i++) { prey.x = 790; prey.y = 600; room.step(DT); }
+  assert.strictEqual(prey.role, ROLE.SKIMMER);
+  assert.ok(hunter.stun > C.ERUPT_MISS_STUN - 0.15, 'miss stun');
 });
 
-test('glass pans make skimmers faster', () => {
+test('burrowers cannot enter glass pans', () => {
   const room = quietRoom();
-  const p = solo(room);
-  const run = pan => {
-    room.map.pans = pan ? [{ x: 1300, y: 1300, r: 600 }] : [];
-    p.x = 1300; p.y = 1300; steer(p, 0); p.shards = 10;
-    room.step(0.1);
-    return p.x - 1300;
-  };
-  assert.ok(run(true) > run(false) * 1.15);
+  addHumans(room, 2);
+  startHunt(room);
+  const h = burrowers(room)[0];
+  place(h, 300, 600, 0);
+  for (let i = 0; i < 120; i++) { room.queueInput(h.id, { s: i + 2, a: 0 }); room.step(DT); }
+  const d = Math.hypot(h.x - 600, h.y - 600);
+  assert.ok(d >= 200 + K.BURROW_RADIUS - 0.01, 'inside pan: ' + d);
 });
 
-test('shards never spawn inside rocks', () => {
-  const room = new Room('ROCKS');
-  for (const s of room.shards.values()) assert.strictEqual(room.insideObstacle(s.x, s.y, 9), null);
+// ---------- visibility ----------
+T('burrower view has no skimmer rows but has ripples; skimmer view hides underground burrowers', () => {
+  const room = quietRoom();
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  const hunter = burrowers(room)[0];
+  room.step(DT);
+  let v = room.sharedViews();
+  assert.ok(v.burrow.p.length === 1 && v.burrow.p.every(r => r[4] === ROLE.BURROWER));
+  assert.ok(v.burrow.rp.length >= 2, 'ripples from skimmers');
+  assert.strictEqual(v.burrow.th, undefined);
+  assert.strictEqual(v.skim.rp, undefined);
+  assert.ok(Array.isArray(v.skim.th));
+  assert.strictEqual(v.skim.p.length, 2);
+  assert.ok(v.skim.p.every(r => r[4] === ROLE.SKIMMER));
+  assert.strictEqual(v.skim.sk, 2); assert.strictEqual(v.skim.bw, 1);
+  assert.strictEqual(room.viewFor(hunter.id), 'b');
+  // row shape
+  assert.strictEqual(v.skim.p[0].length, 7);
+  for (const k of ['k', 'ph', 'tm', 'rd', 'rn', 'll', 'pr', 'sk', 'bw']) assert.ok(k in v.skim && k in v.burrow, k);
+  // surfaced burrower shows in the skimmer view
+  place(hunter, 2000, 2000);
+  room.queueInput(hunter.id, { s: 1, a: 0, e: true });
+  room.step(DT);
+  v = room.sharedViews();
+  const row = v.skim.p.find(r => r[0] === hunter.id);
+  assert.ok(row, 'surfaced burrower visible');
+  assert.ok(row[5] & 4 && row[5] & 8);
+  // private me shape
+  const me = room.privateState(a.id);
+  for (const k of ['ack', 'role', 'x', 'y', 'a', 'vx', 'vy', 'dashT', 'stun', 'fuel', 'dcd', 'flares', 'thumpers', 'ecd', 'crown', 'dusk', 'alive', 'score']) assert.ok(k in me, k);
+});
+
+T('thumpers appear as exact ripples and in the skimmer view', () => {
+  const room = quietRoom();
+  const [a, b] = addHumans(room, 2);
+  startHunt(room);
+  const sk = skimmers(room)[0];
+  place(sk, 1200, 1300);
+  room.queueInput(sk.id, { s: 5, a: 0, h: true });
+  room.step(DT);
+  const v = room.sharedViews();
+  assert.deepStrictEqual(v.skim.th.map(t => [t[0], t[1]]), [[1200, 1300]]);
+  assert.ok(v.burrow.rp.some(r => r[0] === 1200 && r[1] === 1300 && r[2] === 9));
+  assert.ok(v.skim.ev.some(e => e.k === 'thump'));
+  assert.ok(!v.burrow.ev.some(e => e.k === 'thump'));
+  assert.strictEqual(sk.thumpersLeft, C.THUMPERS - 1);
+  for (let i = 0; i < C.THUMPER_TIME * 30 + 2; i++) room.step(DT);
+  assert.strictEqual(room.thumpers.length, 0);
+});
+
+T('a flare blinds nearby burrowers (their ripples are emptied) and scores vs a windup', () => {
+  const room = quietRoom();
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  const hunter = burrowers(room)[0];
+  const [s1, s2] = skimmers(room);
+  place(hunter, 1500, 1500); place(s1, 1700, 1500); place(s2, 2400, 300);
+  room.queueInput(hunter.id, { s: 1, a: 0, e: true });
+  room.step(DT);
+  assert.ok(hunter.windT > 0);
+  room.queueInput(s1.id, { s: 9, a: 0, f: true });
+  room.step(DT);
+  assert.ok(hunter.blindT > 0);
+  assert.strictEqual(s1.flares, 0);
+  assert.strictEqual(s1.score, C.PTS_FLARE_WINDUP);
+  const v = room.sharedViews();
+  assert.deepStrictEqual(v.burrowBlind.rp, []);
+  assert.ok(v.burrow.rp.length > 0);
+  assert.ok(v.burrow.p.find(r => r[0] === hunter.id)[5] & 16);
+  assert.ok(room.privateState(hunter.id).blind > 0);
+  assert.ok(v.skim.ev.some(e => e.k === 'flare'));
+});
+
+T('fuel drains and pickups refill it', () => {
+  const room = quietRoom();
+  const [a, b] = addHumans(room, 2);
+  startHunt(room);
+  clearShards(room);
+  const s = skimmers(room)[0];
+  place(s, 1500, 1500);
+  s.fuel = 50;
+  room.queueInput(s.id, { s: 1, a: 0, b: true });
+  room.step(DT);
+  assert.ok(s.fuel < 50);
+  const f = s.fuel;
+  const sh = { id: 999999, x: Math.round(s.x + 5), y: Math.round(s.y), v: 5 };
+  room.shards.set(sh.id, sh);
+  room.step(DT);
+  assert.ok(s.fuel > f + C.FUEL_BIG - 2, 'big pickup refills');
+  assert.ok(!room.shards.has(sh.id));
+  assert.ok(room.sharedViews().skim.ev.some(e => e.k === 'pick' && e.big === 1));
+  // dash costs fuel
+  const before = s.fuel;
+  room.queueInput(s.id, { s: 3, a: 0, d: true });
+  room.step(DT);
+  assert.ok(s.fuel <= before - C.DASH_COST);
+  assert.ok(s.dashT > 0 && s.dcd > 0);
+});
+
+test('fuel pickups never spawn on glass', () => {
+  const room = new Room('GLASS', { mode: 'party' });
+  room.addPlayer('x');
+  room.start(room.host);
+  for (const s of room.shards.values()) assert.ok(!SIM.onPan(room.map, s.x, s.y));
+  assert.ok(room.shards.size > 200);
+});
+
+// ---------- round end / last light / match ----------
+T('time-out: surviving skimmers win and get +8', () => {
+  const room = quietRoom();
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  const surv = skimmers(room);
+  for (const p of surv) place(p, 2300, 2300);
+  room.timeLeft = DT / 2;
+  room.step(DT);
+  assert.strictEqual(room.phase, 'intermission');
+  const v = room.sharedViews();
+  const end = v.skim.ev.find(e => e.k === 'roundEnd');
+  assert.strictEqual(end.winner, 'skimmers');
+  assert.deepStrictEqual(end.survivors.sort(), surv.map(p => p.id).sort());
+  for (const p of surv) assert.ok(p.score >= C.PTS_SURVIVOR);
+});
+
+T('last light sets dusk on burrowers and shrinks pans to 55%', () => {
+  const room = quietRoom();
+  addHumans(room, 3);
+  startHunt(room);
+  room.timeLeft = C.LAST_LIGHT + DT / 2;
+  room.step(DT);
+  assert.strictEqual(room.lastLight, 1);
+  for (const b of burrowers(room)) assert.strictEqual(b.dusk, 1);
+  for (const s of skimmers(room)) place(s, 2300 + Math.random() * 100, 2300);
+  let v = room.sharedViews();
+  assert.ok(v.skim.ev.some(e => e.k === 'lastlight'));
+  assert.strictEqual(v.skim.ll, 1);
+  room.timeLeft = DT * 1.5;
+  room.step(DT);
+  v = room.sharedViews();
+  assert.ok(Math.abs(v.skim.pr[0] - 200 * C.PAN_MIN_FRAC) < 1, 'pan radius ' + v.skim.pr[0]);
+  assert.ok(Math.abs(room.simMap.pans[0].r - 200 * C.PAN_MIN_FRAC) < 1);
+});
+
+T('a skimmer on the cracked-away rim is no longer safe', () => {
+  const room = quietRoom();
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  room.setPanScale(0.55);  // radius 110
+  const hunter = burrowers(room)[0];
+  const [prey, other] = skimmers(room);
+  place(hunter, 600 + 110 + K.BURROW_RADIUS + 20, 600); place(prey, 600 + 150, 600); place(other, 2300, 2300);
+  room.timeLeft = 50; room.lastLight = 1;
+  room.setPanScale = function (s) { Room.prototype.setPanScale.call(this, 0.55); };
+  room.queueInput(hunter.id, { s: 1, a: 0, e: true });
+  for (let i = 0; i < 22; i++) { prey.x = 750; prey.y = 600; room.step(DT); }
+  assert.strictEqual(prey.role, ROLE.BURROWER);
+});
+
+T('the match ends after N rounds and a party returns to the lobby; first eaten hunts first next round', () => {
+  const room = quietRoom({ rounds: 3 });
+  const players = addHumans(room, 4);
+  startHunt(room);
+  // round 1: the hunter eats one specific skimmer, then time runs out
+  const hunter = burrowers(room)[0];
+  const victim = skimmers(room)[0];
+  for (const p of skimmers(room)) place(p, 2300, 2300 - p.id);
+  place(hunter, 1500, 1500); place(victim, 1520, 1500);
+  room.queueInput(hunter.id, { s: 1, a: 0, e: true });
+  for (let i = 0; i < 25; i++) { victim.x = 1520; victim.y = 1500; room.step(DT); }
+  assert.strictEqual(victim.role, ROLE.BURROWER);
+  room.timeLeft = DT / 2;
+  room.step(DT);
+  assert.strictEqual(room.phase, 'intermission');
+  assert.strictEqual(room.crownId, hunter.id);
+  // intermission -> drop -> hunt
+  room.timeLeft = DT / 2; room.step(DT);
+  assert.strictEqual(room.phase, 'drop');
+  assert.strictEqual(room.round, 2);
+  assert.ok(players.every(p => p.role === ROLE.SKIMMER && p.alive));
+  assert.strictEqual(hunter.crown, 1);
+  room.timeLeft = DT / 2; room.step(DT);
+  assert.strictEqual(room.phase, 'hunt');
+  assert.deepStrictEqual(burrowers(room).map(p => p.id), [victim.id]);
+  // rounds 2 and 3 end by time-out
+  for (let r = 2; r <= 3; r++) {
+    if (r === 3) { room.timeLeft = DT / 2; room.step(DT); room.timeLeft = DT / 2; room.step(DT); assert.strictEqual(room.phase, 'hunt'); }
+    room.timeLeft = DT / 2; room.step(DT);
+  }
+  assert.strictEqual(room.phase, 'final');
+  const v = room.sharedViews();
+  const me = v.skim.ev.find(e => e.k === 'matchEnd');
+  assert.ok(me && me.standings.length === 4);
+  assert.ok(me.standings[0][1] >= me.standings[3][1]);
+  room.timeLeft = DT / 2; room.step(DT);
+  assert.strictEqual(room.phase, 'lobby');
+  const r = room.roster()[0];
+  for (const k of ['score', 'eats', 'crown']) assert.ok(k in r, k);
+});
+
+test('public match loops into a new match after the final', () => {
+  const room = new Room('PUB');
+  room.addPlayer('me');
+  room.settings.rounds = 3;
+  room.round = 3;
+  room.phase = 'hunt';
+  room.timeLeft = DT / 2;
+  room.step(DT);
+  assert.strictEqual(room.phase, 'final');
+  room.timeLeft = DT / 2;
+  room.step(DT);
+  assert.strictEqual(room.phase, 'drop');
+  assert.strictEqual(room.round, 1);
+});
+
+test('lag burst trimming keeps flare, thumper, dash and erupt presses', () => {
+  const room = quietRoom();
+  const [a] = addHumans(room, 2);
+  room.start(room.host);
+  room.queueInput(a.id, { s: 1, a: 0, d: true });
+  room.queueInput(a.id, { s: 2, a: 0, f: true });
+  room.queueInput(a.id, { s: 3, a: 0, h: true });
+  room.queueInput(a.id, { s: 4, a: 0, e: true });
+  for (let i = 5; i <= 12; i++) room.queueInput(a.id, { s: i, a: 0 });
+  assert.ok(a.queue.length <= 8);
+  const q = a.queue[0];
+  assert.ok(q.d && q.f && q.h && q.e);
+});
+
+T('a full simulated match with bots runs without errors and bots play both roles', () => {
+  const room = new Room('BOTS', { mode: 'party', settings: { bots: true, botCount: 7, difficulty: 'easy', roundSeconds: 180, rounds: 5 } });
+  const h = room.addPlayer('human');
+  room.start(h.id);
+  let eaten = 0, erupts = 0, sawHunt = false;
+  for (let i = 0; i < 30 * 900 && !(eaten && i > 30 * 200); i++) {
+    room.step(DT);
+    if (room.phase === 'hunt') sawHunt = true;
+    if (i % 3 === 0) {
+      const v = room.sharedViews();
+      for (const e of v.burrow.ev) { if (e.k === 'eaten') eaten++; if (e.k === 'erupt') erupts++; }
+      JSON.stringify(v.skim); JSON.stringify(v.burrow);
+    }
+  }
+  assert.ok(sawHunt);
+  assert.ok(erupts > 0, 'burrower bots erupt');
+  assert.ok(eaten > 0, 'burrower bots eat');
 });
 
 // ---------- prediction ----------
-test('client replay of the shared sim matches the server exactly', () => {
-  const room = new Room('PRED');
-  const p = room.addPlayer('me');
-  dropBots(room); room.wantedBots = () => 0; room.burrowers = []; room.shards.clear();
-  room.spawnShard = () => null;
-  room.stormRadius = () => 1e9;   // this test is about movement: no storm, no eruptions
-  room.erupt = () => {};
-  p.protect = 0;
-  const client = { x: p.x, y: p.y, angle: p.angle, shards: p.shards, dashT: 0, vx: 0, vy: 0, relic: false };
-  for (let s = 1; s <= 90; s++) {
-    const inp = { s, a: Math.sin(s / 9) * 3, b: s % 30 > 20 };
-    // shards come from the server (pickups, boost costs, banking): step the client with the
-    // count the server moved with, i.e. the one before this tick's pickups and banking
-    client.shards = p.shards;
-    room.queueInput(p.id, inp);
-    room.step(1 / 30);
-    SIM.stepSkimmer(client, inp, 1 / 30, room.map);
-  }
-  assert.strictEqual(p.ack, 90);
-  assert.ok(Math.abs(client.x - p.x) < 1e-6 && Math.abs(client.y - p.y) < 1e-6, `client ${client.x},${client.y} server ${p.x},${p.y}`);
-});
-
-test('inputs are applied one per tick in order, and a lag burst does not lose a dash press', () => {
+function replayCheck(role) {
   const room = quietRoom();
-  const p = solo(room);
-  for (let s = 1; s <= 12; s++) room.queueInput(p.id, { s, a: 0, b: false, d: s === 2 });
-  assert.ok(p.queue.length <= 8);
-  room.step(1 / 30);
-  assert.ok(p.dashT > 0, 'dash survived the queue trim');
-});
+  room.map.obstacles = [{ x: 1500, y: 1350, r: 30 }];
+  room.setPanScale(1);
+  const [a, b, c] = addHumans(room, 3);
+  startHunt(room);
+  clearShards(room);
+  const me = role === ROLE.BURROWER ? burrowers(room)[0] : skimmers(room)[0];
+  place(me, 1300, 1300, 0);
+  me.fuel = 30;
+  // snapshot as a client would receive it in `me`, then replay the inputs it sent
+  const snap = room.privateState(me.id);
+  const client = { role: snap.role, x: snap.x, y: snap.y, angle: snap.a, vx: snap.vx, vy: snap.vy, dashT: snap.dashT,
+    stun: snap.stun, fuel: me.fuel, crown: snap.crown, dusk: snap.dusk };
+  const clientMap = { obstacles: room.map.obstacles, pans: room.map.pans.map((p, i) => ({ x: p.x, y: p.y, r: room.sharedViews().skim.pr[i] })) };
+  const inputs = [];
+  for (let i = 0; i < 90; i++) inputs.push({ s: 100 + i, a: Math.sin(i / 9) * 2.5, b: i % 20 < 8 });
+  for (const inp of inputs) { room.queueInput(me.id, inp); room.step(DT); }
+  for (const inp of inputs) SIM.stepPlayer(client, inp, DT, clientMap);
+  assert.strictEqual(me.ack, 189);
+  assert.strictEqual(me.role, role);
+  assert.strictEqual(client.x, me.x);
+  assert.strictEqual(client.y, me.y);
+  assert.strictEqual(client.angle, me.angle);
+  assert.strictEqual(client.fuel, me.fuel);
+}
+T('prediction replay matches the server exactly over 90 ticks (skimmer)', () => replayCheck(ROLE.SKIMMER));
+T('prediction replay matches the server exactly over 90 ticks (burrower)', () => replayCheck(ROLE.BURROWER));
 
-// ---------- abilities ----------
-test('dash gives a short speed burst with a cooldown', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  steer(p, 0); p.x = 1000; p.y = 1000;
-  room.step(1 / 30); const normal = p.x - 1000;
-  p.x = 1000;
-  room.queueInput(p.id, { s: 1, a: 0, d: true });
-  room.step(1 / 30);
-  assert.ok(p.x - 1000 > normal * 2.5);
-  assert.ok(p.dashCd > 4);
-  const cd = p.dashCd;
-  room.queueInput(p.id, { s: 2, a: 0, d: true });
-  room.step(1 / 30);
-  assert.ok(p.dashCd < cd, 'second dash ignored while cooling down');
-});
-
-test('sand pulse knocks rivals back and spills their shards', () => {
-  const room = quietRoom();
-  const a = room.addPlayer('a'), b = room.addPlayer('b');
-  dropBots(room); room.wantedBots = () => 0;
-  a.protect = b.protect = 0;
-  a.x = 1000; a.y = 1000; b.x = 1100; b.y = 1000; b.shards = 100;
-  steer(a, Math.PI); steer(b, Math.PI / 2);
-  room.queueInput(a.id, { s: 1, a: Math.PI, e: true });
-  room.step(1 / 30);
-  assert.ok(b.vx > 300, 'pushed away');
-  assert.strictEqual(b.shards, 85);
-  assert.ok(room.shards.size > 0);
-  assert.ok(a.pulseCd > 8);
-});
-
-// ---------- banking ----------
-test('sitting on a glass pan for 2s banks carried shards, and death keeps the bank', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  room.map.pans = [{ x: 1300, y: 1300, r: 2000 }];
-  p.x = 1300; p.y = 1300; p.shards = 50;
-  steer(p, 0);
-  for (let i = 0; i < 30 * 1.5; i++) room.step(1 / 30);
-  assert.strictEqual(p.banked, 0);
-  for (let i = 0; i < 30 * 0.6; i++) room.step(1 / 30);
-  assert.ok(p.banked >= 50);
-  assert.ok(p.shards < 3);
-  const banked = p.banked;
-  room.kill(p, null, 'storm');
-  assert.strictEqual(p.banked, banked);
-});
-
-test('boosting cancels banking', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  room.map.pans = [{ x: 1300, y: 1300, r: 2000 }];
-  p.x = 1300; p.y = 1300; p.shards = 50;
-  for (let i = 0; i < 30 * 3; i++) { room.queueInput(p.id, { s: i + 1, a: 0, b: i % 20 === 19 }); room.step(1 / 30); }
-  assert.strictEqual(p.banked, 0);
-});
-
-// ---------- perks ----------
-test('collecting enough shards offers 3 perk cards and picking one applies it', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  room.collect(p, C.PERK_FIRST);
-  assert.strictEqual(p.perkChoices.length, 3);
-  const choice = p.perkChoices[1];
-  room.queueInput(p.id, { s: 1, a: 0, pk: 1 });
-  room.step(1 / 30);
-  assert.strictEqual(p.perks[choice], 1);
-  assert.strictEqual(p.perkChoices, null);
-});
-
-test('reinforced hull makes you harder to eat', () => {
-  const room = quietRoom();
-  const big = room.addPlayer('big'), small = room.addPlayer('small');
-  dropBots(room); room.wantedBots = () => 0;
-  big.protect = small.protect = 0;
-  small.shards = 40; big.shards = 62; // ratio ~1.17: normally eatable
-  small.perks.hull = 1;
-  big.x = small.x = 1600; big.y = small.y = 1600;
-  room.step(1 / 30);
-  assert.ok(small.alive);
-});
-
-// ---------- events ----------
-test('relic: pick it up, get slowed, deliver to a pan for a bonus', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  room.startEvent('relic');
-  room.relic.x = p.x; room.relic.y = p.y;
-  room.step(1 / 30);
-  assert.ok(p.relic);
-  room.map.pans = [{ x: p.x, y: p.y, r: 2000 }];
-  p.shards = 10;
-  for (let i = 0; i < 30 * 2.2; i++) room.step(1 / 30);
-  assert.ok(p.banked >= C.RELIC_BONUS + 10);
-  assert.strictEqual(room.relic, null);
-});
-
-test('relic drops when the carrier dies', () => {
-  const room = quietRoom();
-  const p = solo(room);
-  room.startEvent('relic');
-  room.relic.x = p.x; room.relic.y = p.y;
-  room.step(1 / 30);
-  room.kill(p, null, 'burrower');
-  assert.strictEqual(p.relic, false);
-  assert.strictEqual(room.relic.carrier, 0);
-});
-
-test('meteor shower drops shard-rich craters', () => {
-  const room = quietRoom();
-  solo(room);
-  room.startEvent('meteor');
-  for (let i = 0; i < 30 * 12; i++) room.step(1 / 30);
-  assert.ok(room.shards.size >= 50);
-  assert.strictEqual(room.meteors.length, 0);
-});
-
-test('burrower frenzy adds two burrowers for a while', () => {
-  const room = quietRoom();
-  solo(room);
-  room.startEvent('frenzy');
-  room.step(1 / 30);
-  assert.strictEqual(room.burrowers.length, 3);
-});
-
-// ---------- matchmaking and parties ----------
-test('Play Now puts players in the same public room until it is full', () => {
-  const lobby = new Lobby();
-  const rooms = new Set();
-  for (let i = 0; i < 8; i++) { const e = lobby.quickplay(); e.room.addPlayer('p' + i); rooms.add(e); }
-  assert.strictEqual(rooms.size, 1);
-  const first = [...rooms][0];
-  assert.strictEqual(first.room.players.size, 8);
-  assert.strictEqual([...first.room.players.values()].filter(p => p.isBot).length, 0);
-  const ninth = lobby.quickplay();
-  assert.notStrictEqual(ninth, first);
-});
-
-test('a party waits in the lobby; only the host changes settings and starts', () => {
-  const lobby = new Lobby();
-  const e = lobby.createParty();
-  const host = e.room.addPlayer('host'), guest = e.room.addPlayer('guest');
-  assert.strictEqual(e.room.phase, 'lobby');
-  assert.strictEqual(e.room.host, host.id);
-  assert.strictEqual(e.room.players.size, 2);
-  assert.strictEqual(e.room.applySettings(guest.id, { bots: false }), false);
-  assert.strictEqual(e.room.applySettings(host.id, { bots: false, roundSeconds: 180 }), true);
-  assert.strictEqual(e.room.start(guest.id), false);
-  assert.strictEqual(e.room.start(host.id), true);
-  assert.strictEqual(e.room.phase, 'playing');
-  assert.strictEqual(e.room.players.size, 2, 'bots off means no bots');
-  assert.strictEqual(e.room.timeLeft, 180);
-});
-
-test('party bots follow the host setting and the party returns to the lobby after a round', () => {
-  const e = new Lobby().createParty();
-  const host = e.room.addPlayer('host');
-  e.room.applySettings(host.id, { bots: true, botCount: 5, difficulty: 'hard' });
-  e.room.start(host.id);
-  assert.strictEqual([...e.room.players.values()].filter(p => p.isBot).length, 5);
-  e.room.timeLeft = 0.01; e.room.step(1 / 30);
-  assert.strictEqual(e.room.phase, 'intermission');
-  e.room.timeLeft = 0.01; e.room.step(1 / 30);
-  assert.strictEqual(e.room.phase, 'lobby');
-  assert.strictEqual(e.room.players.size, 1);
-});
-
-test('host leaving passes host to the next human', () => {
-  const e = new Lobby().createParty();
-  const a = e.room.addPlayer('a'), b = e.room.addPlayer('b');
-  e.room.removePlayer(a.id);
-  assert.strictEqual(e.room.host, b.id);
+test('same room code always produces the same map', () => {
+  assert.deepStrictEqual(new Room('X1', { mode: 'party' }).map, new Room('X1', { mode: 'party' }).map);
 });

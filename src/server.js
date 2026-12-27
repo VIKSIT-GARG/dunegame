@@ -1,9 +1,9 @@
-// Sandskimmers server: serves the client and runs game rooms over WebSocket.
+// The Hunger server: serves the client and runs game rooms over WebSocket.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
-const { C, PERKS } = require('./game');
+const { C } = require('./game');
 const { Lobby } = require('./lobby');
 
 const PORT = process.env.PORT || 3000;
@@ -55,7 +55,7 @@ const wss = new WebSocketServer({ server, maxPayload: 2048 });
       e.clients.set(ws, p.id);
       e.emptySince = null;
       send(ws, { t: 'welcome', id: p.id, room: room.code, mode: room.mode, world: C.WORLD, map: room.map,
-        maxHumans: room.maxHumans(), perks: PERKS, tick: TICK_RATE, shards: room.allShards() });
+        maxHumans: room.maxHumans(), tick: TICK_RATE, shards: room.allShards() });
       broadcast(e, { t: 'roster', players: room.roster() });
       if (room.mode === 'party') sendLobby(e);
       room.events.push({ k: 'join', name: p.name });
@@ -113,27 +113,45 @@ const wss = new WebSocketServer({ server, maxPayload: 2048 });
   });
 }
 
+function sendTick(e) {
+  const room = e.room;
+  const v = room.sharedViews();
+  room.clearDeltas();
+  // each shared view is serialized once; every client gets its private `me` appended
+  const cache = {};
+  const str = key => cache[key] || (cache[key] = JSON.stringify(key === 's' ? v.skim : key === 'b' ? v.burrow : v.burrowBlind).slice(0, -1));
+  for (const [ws, id] of e.clients) {
+    if (ws.readyState !== 1) continue;
+    const me = room.privateState(id);
+    let key = room.viewFor(id);
+    if (key === 'b' && me && me.blind > 0) key = 'bb';
+    ws.send(str(key) + ',"me":' + JSON.stringify(me) + '}');
+  }
+}
+
 setInterval(() => {
   lobby.sweep();
   for (const e of lobby.rooms.values()) {
     if (e.clients.size === 0) continue;
     const room = e.room;
     const beforeSize = room.players.size, beforePhase = room.phase;
-    room.step(1 / TICK_RATE);
-    if (room.players.size !== beforeSize) broadcast(e, { t: 'roster', players: room.roster() });
+    try {
+      room.step(1 / TICK_RATE);
+    } catch (err) {
+      console.error('room', room.code, 'step failed:', err);
+      continue;
+    }
+    if (room.players.size !== beforeSize || room.phase !== beforePhase || (room.rosterDirty && room.tick % 15 === 0)) {
+      room.rosterDirty = false;
+      broadcast(e, { t: 'roster', players: room.roster() });
+    }
     if (room.phase !== beforePhase) {
-      if (room.phase === 'playing') { broadcast(e, { t: 'shards', all: room.allShards() }); room.clearDeltas(); }
+      if (room.phase === 'drop') { broadcast(e, { t: 'shards', all: room.allShards() }); room.clearDeltas(); }
       if (room.mode === 'party') sendLobby(e);
     }
     if (room.tick % SEND_EVERY !== 0) continue;
-    const shared = room.sharedState();
-    if (room.shardReset) { shared.sa = undefined; shared.sr = undefined; shared.sall = room.allShards(); }
-    shared.ev = room.events.splice(0);
-    room.clearDeltas();
-    // the shared part is serialized once; each client gets its private part appended
-    const base = JSON.stringify(shared).slice(0, -1);
-    for (const [ws, id] of e.clients) send(ws, base + ',"me":' + JSON.stringify(room.privateState(id)) + '}');
+    sendTick(e);
   }
 }, 1000 / TICK_RATE);
 
-server.listen(PORT, () => console.log(`Sandskimmers running on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`The Hunger running on http://localhost:${PORT}`));
