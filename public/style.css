@@ -193,6 +193,13 @@ dialog form { margin-top: 16px; }
 .ability kbd { position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%); background: var(--dusk); white-space: nowrap; }
 .ability .charges { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; font: 700 13px/20px var(--condensed); font-style: normal;
   background: var(--ember); color: #2a1206; }
+.abilities button { touch-action: none; -webkit-touch-callout: none; }
+#abDash #blinkCount { right: -5px; min-width: 32px; color: #07282d; background: #8dfcf2; font-size: 11px; }
+#abDash #blinkCount.empty { background: #29243a; color: #c3b8ce; }
+#abDash.primed { border: 0; box-shadow: 0 0 0 2px #adfff8, 0 0 19px #38ffefaa; color: #9efffb; }
+#abDash.primed b { opacity: 1; }
+#abDash.spent:has(#blinkCount:not(.empty)) { opacity: 1; }
+#abDash.spent:not(.primed) b { opacity: 0.5; }
 .ability.cooling b { opacity: 0.5; }
 .ability.ready { box-shadow: 0 0 0 1px rgba(255, 138, 61, 0.55), 0 0 18px rgba(255, 138, 61, 0.25); }
 .ability.spent { opacity: 0.4; box-shadow: none; }
@@ -371,7 +378,7 @@ dialog form { margin-top: 16px; }
 }
 @media (pointer: coarse) {
   .ability kbd { display: none; }
-  .ability { touch-action: manipulation; }
+  #abDash #blinkCount { top: -9px; height: 16px; line-height: 16px; font-size: 10px; }
 }
 
 /* Glass Run */

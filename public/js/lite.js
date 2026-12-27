@@ -77,6 +77,7 @@ export class LiteRenderer {
     this.effects = this.effects.filter(e => !e.warn || Math.hypot(e.x - x, e.y - y) >= 2);
   }
   erupt(x, y) { this.effects.push({ x, y, t: clock(), life: 0.7 }); }
+  blink(x, y, tx, ty) { this.effects.push({ x, y, tx, ty, t: clock(), life: 0.42, blink: true }); }
   flare(x, y) { this.effects.push({ x, y, t: clock(), life: 0.65, flare: true }); }
 
   render(dt, ctx) {
@@ -155,6 +156,19 @@ export class LiteRenderer {
     for (const e of this.effects) {
       const t = (now - e.t) / e.life;
       c.globalAlpha = e.warn ? 0.65 + 0.35 * Math.cos(t * 18) : 1 - t;
+      if (e.blink) {
+        c.save(); c.translate(e.x, e.y); c.rotate(Math.atan2(e.ty - e.y, e.tx - e.x));
+        const d = Math.hypot(e.tx - e.x, e.ty - e.y);
+        disc(c, 0, 0, 33 - t * 30, null, '#95fff7', 4);
+        disc(c, d, 0, 24 + t * 52, null, '#caffff', 3);
+        for (let i = -2; i <= 2; i++) {
+          const from = (0.04 + t * 0.7 + Math.abs(i) * 0.07) * d;
+          const to = d * (1 - Math.abs(i) * 0.03), h = i * 7;
+          polygon(c, [from,h,to,h-2,to,h+2], i === 0 ? '#ffffff' : '#8ffdfc');
+        }
+        c.restore();
+        continue;
+      }
       disc(c, e.x, e.y, e.flare ? 260 * t : ctx.eruptR, e.flare ? '#fff3bc99' : '#ff441866', '#ffdd88', 4);
     }
     c.globalAlpha = 1;

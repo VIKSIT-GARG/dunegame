@@ -1592,6 +1592,16 @@ export class Renderer {
     this.ca = Math.max(this.ca, 0.6);
   }
 
+  blink(x, y, tx, ty) {
+    this.ring(x, y, 55, '#73fff4', 0.35, 0.15);
+    this.ring(tx, ty, 82, '#b1fff7', 0.42, 0.1);
+    this.burst(tx, ty, '#85fffe', 28, 0.45);
+    for (let i = 1; i < 12; i++) {
+      const f = i / 12;
+      this.burst(x + (tx - x) * f, y + (ty - y) * f, '#9affff', 3, 0.14);
+    }
+  }
+
   eaten(x, y, color = '#ffffff') {
     this.burst(x, y, color, 50, 0.9);
     this.burst(x, y, '#b07a48', 30, 0.7);
