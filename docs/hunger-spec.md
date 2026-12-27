@@ -31,8 +31,8 @@ Constants (put them in `C` in game.js):
 | FLARE_RADIUS / FLARE_BLIND | 260 / 3 | units, seconds burrowers within radius are blinded |
 | THUMPERS | 2 | per skimmer per round (only when settings.sabotage) |
 | THUMPER_TIME | 6 | s a thumper keeps pounding |
-| ERUPT_WINDUP | 0.65 | s, burrower stunned in place; skimmers see the crack |
-| ERUPT_RADIUS | 78 | units; kills skimmers inside who are NOT on glass |
+| ERUPT_WINDUP | 0.44 | s, burrower stunned in place; skimmers see the crack |
+| ERUPT_RADIUS | 92 | units; kills skimmers inside who are NOT on glass |
 | ERUPT_MISS_STUN | 1.6 | s stuck above ground after a miss (0.5 after a hit) |
 | ERUPT_CD | 2.2 | s between eruptions |
 | PAN_CRACK_START | last light | pans shrink to 55% radius over last light (send current radii) |
