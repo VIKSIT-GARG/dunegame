@@ -745,9 +745,10 @@ class Room {
           if (dist2(p.x, p.y, s.x, s.y) >= reach2) continue;
           const big = s.v > 1;
           p.fuel = Math.min(K.FUEL_MAX, p.fuel + (big ? C.FUEL_BIG : C.FUEL_SMALL));
-          if (!p.shieldUsed && p.charge < K.SHIELD_CHARGE) {
-            p.charge = Math.min(K.SHIELD_CHARGE, p.charge + (big ? 2 : 1));
-          }
+          // Bots gather crystals continuously. Let them bank partial charge
+          // for a future pilot, but reserve the one-hit save for human players.
+          const cap = p.isBot ? K.SHIELD_CHARGE - 1 : K.SHIELD_CHARGE;
+          if (!p.shieldUsed) p.charge = Math.min(cap, p.charge + (big ? 2 : 1));
           this.setNoise(p, big ? C.NOISE_PICK_BIG : C.NOISE_PICK, C.NOISE_PICK_T);
           this.removeShard(s.id);
           this.skimEvents.push({ k: 'pick', id: p.id, x: s.x, y: s.y, big: big ? 1 : 0 });

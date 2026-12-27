@@ -610,3 +610,20 @@ T('Needle suppresses engine noise during boost only and unknown hulls fall back 
     assert.strictEqual(room.noiseOf(p), C.NOISE_DASH);
   }
 });
+
+T('bot pickups leave the final shield charge for the human who takes control', () => {
+  const room = new Room('PGLD', { mode: 'public' });
+  room.addPlayer('first');
+  room.startHunt();
+  const p = skimmers(room).find(p => p.isBot);
+  const pan = room.map.pans[0];
+  place(p, pan.x, pan.y);
+  for (let i = 0; i < 3; i++) room.spawnShard(p.x, p.y, true);
+  room.step(DT);
+  assert.strictEqual(p.charge, K.SHIELD_CHARGE - 1);
+  const joined = room.addPlayer('new');
+  assert.strictEqual(joined.charge, K.SHIELD_CHARGE - 1);
+  room.spawnShard(joined.x, joined.y, false);
+  room.step(DT);
+  assert.strictEqual(joined.charge, K.SHIELD_CHARGE);
+});
