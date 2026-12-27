@@ -122,10 +122,10 @@ function windy(material, timeUniform, amount) {
 }
 
 export const PRESETS = {
-  low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: false, lightEvery: 0, terrainShadow: false, pebbles: 0.35 },
-  medium: { pr: 1.0,  shadow: 1024, mirror: 0,    vol: 18, volScale: 0.25, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 0.7 },
-  high:   { pr: 1.0,  shadow: 1536, mirror: 0.35, vol: 26, volScale: 0.35, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 1 },
-  ultra:  { pr: 1.5,  shadow: 2048, mirror: 0.5,  vol: 40, volScale: 0.5,  bloom: true,  lightEvery: 1, terrainShadow: true,  pebbles: 1 },
+  low:    { pr: 0.75, shadow: 0,    mirror: 0,    vol: 0,  volScale: 0,    bloom: false, lightEvery: 0, terrainShadow: false, pebbles: 0.35, glint: 0, tex: 512 },
+  medium: { pr: 1.0,  shadow: 1024, mirror: 0,    vol: 18, volScale: 0.25, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 0.7,  glint: 1, tex: 512 },
+  high:   { pr: 1.0,  shadow: 1536, mirror: 0.35, vol: 26, volScale: 0.35, bloom: true,  lightEvery: 2, terrainShadow: false, pebbles: 1,    glint: 1, tex: 512 },
+  ultra:  { pr: 1.5,  shadow: 2048, mirror: 0.5,  vol: 40, volScale: 0.5,  bloom: true,  lightEvery: 1, terrainShadow: true,  pebbles: 1,    glint: 1, tex: 1024 },
 };
 
 // ================================================================ Renderer
@@ -161,6 +161,7 @@ export class Renderer {
     this.particles = [];
     this.trails = [];
 
+    this.texSize = 512;
     this.tex = {
       sand: makeSand(512), rock: makeRock(512), hull: makeHull(256),
       glass: makeGlassNormal(256), glow: makeGlow(128),
@@ -355,7 +356,38 @@ export class Renderer {
     if (prevShadow !== shadowOn) this.scene.traverse(o => { if (o.material && o.material.needsUpdate !== undefined) o.material.needsUpdate = true; });
     if (this.terrain) this.terrain.castShadow = P.terrainShadow;
     for (const m of this.densityMeshes || []) m.count = Math.floor(m.userData.total * P.pebbles);
+    this.glintUniform.value = P.glint;
+    if (P.tex > this.texSize) this.upgradeTextures(P.tex);
     this.resize();
+  }
+
+  // Ultra: regenerate sand and rock at 1024² the first time it's chosen, and swap them in place
+  upgradeTextures(size) {
+    this.texSize = size;
+    const swap = (oldSet, newSet) => {
+      for (const k of Object.keys(newSet)) { newSet[k].repeat.copy(oldSet[k].repeat); }
+      this.scene.traverse(o => {
+        const m = o.material; if (!m) return;
+        for (const k of ['map', 'normalMap', 'roughnessMap']) if (m[k] && Object.values(oldSet).includes(m[k])) {
+          const key = Object.keys(oldSet).find(n => oldSet[n] === m[k]);
+          m[k] = newSet[key]; m.needsUpdate = true;
+        }
+      });
+      for (const k of Object.keys(oldSet)) oldSet[k].dispose();
+    };
+    for (const m of Object.values(this.mat)) for (const k of ['map', 'normalMap', 'roughnessMap']) if (m[k]) m.userData[k] = m[k];
+    const sand = makeSand(size), rock = makeRock(size);
+    swap(this.tex.sand, sand); swap(this.tex.rock, rock);
+    // shared materials that aren't in the scene right now
+    for (const m of Object.values(this.mat)) for (const k of ['map', 'normalMap', 'roughnessMap']) {
+      const old = m.userData[k];
+      if (!old) continue;
+      for (const [oldSet, newSet] of [[this.tex.sand, sand], [this.tex.rock, rock]]) {
+        const key = Object.keys(oldSet).find(n => oldSet[n] === old);
+        if (key) { m[k] = newSet[key]; m.needsUpdate = true; }
+      }
+    }
+    this.tex.sand = sand; this.tex.rock = rock;
   }
 
   // called by the game loop with the smoothed frame time; trades resolution for frame rate
@@ -388,9 +420,10 @@ export class Renderer {
   makeShared() {
     const t = this.tex;
     this.wind = { value: 0 };
+    this.glintUniform = { value: 1 };
     for (const k of ['map', 'normalMap', 'roughnessMap']) t.sand[k].repeat.set(1, 1);
     this.mat = {
-      rock: triplanar(new THREE.MeshStandardMaterial({ map: t.rock.map, normalMap: t.rock.normalMap, roughnessMap: t.rock.roughnessMap, roughness: 1 }), 1 / 230),
+      rock: triplanar(new THREE.MeshStandardMaterial({ map: t.rock.map, normalMap: t.rock.normalMap, roughnessMap: t.rock.roughnessMap, roughness: 1, vertexColors: true }), 1 / 230),
       bone: triplanar(new THREE.MeshStandardMaterial({ color: 0xf0e2c8, map: t.rock.map, normalMap: t.rock.normalMap, roughnessMap: t.rock.roughnessMap, roughness: 0.9 }), 1 / 60),
       pebble: triplanar(new THREE.MeshStandardMaterial({ map: t.rock.map, normalMap: t.rock.normalMap, roughness: 0.95, color: 0xb09080 }), 1 / 30),
       scrub: windy(new THREE.MeshStandardMaterial({ color: 0x5a5a2c, roughness: 0.9, flatShading: true }), this.wind, 0.16),
@@ -550,6 +583,39 @@ export class Renderer {
     this.scene.add(this.storm);
   }
 
+  // Sparkling grains: a sparse grid of tiny facets, each with its own random normal. A facet
+  // flashes when it mirrors the sun into the camera, so glints twinkle as the view moves.
+  sandGlints(material) {
+    material.onBeforeCompile = sh => {
+      sh.uniforms.uGlint = this.glintUniform;
+      sh.uniforms.uSunDir = { value: SUN_DIR };
+      sh.vertexShader = 'varying vec3 vGW;\n' + sh.vertexShader.replace('#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\n vGW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = 'varying vec3 vGW;\nuniform float uGlint;\nuniform vec3 uSunDir;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        if (uGlint > 0.0) {
+          vec3 cell = floor(vGW * 0.3);
+          // sin-free hash (stable at large world coordinates)
+          vec3 h = fract(cell * vec3(0.1031, 0.1030, 0.0973));
+          h += dot(h, h.yxz + 33.33);
+          h = fract((h.xxy + h.yxx) * h.zyx);
+          if (h.x > 0.88) {                                   // ~12% of cells hold a facet
+            // each facet is tilted randomly around the sun/view half vector: some line up
+            // perfectly and flash, and which ones do changes as the camera moves
+            vec3 V = normalize(cameraPosition - vGW);
+            vec3 Hv = normalize(uSunDir + V);
+            vec3 fn = normalize(Hv + (vec3(h.y, fract(h.y * 7.31 + h.z), h.z) - 0.5) * 0.5);
+            float spec = pow(max(dot(fn, Hv), 0.0), 220.0);
+            vec2 f = fract(vGW.xz * 0.3) - 0.5;              // keep the facet a small dot inside its cell
+            float dotMask = smoothstep(0.28, 0.0, length(f - (h.yz - 0.5) * 0.4));
+            float lit = clamp(dot(reflectedLight.directDiffuse, vec3(0.333)) * 3.0, 0.0, 1.0);   // no glints in shadow
+            reflectedLight.directSpecular += vec3(1.0, 0.82, 0.6) * spec * dotMask * lit * uGlint * 9.0;
+          }
+        }`);
+    };
+    material.customProgramCacheKey = () => 'sandGlints';
+    return material;
+  }
+
   // ------------------------------------------------------------ terrain height
   heightAt(x, z) {
     const W = this.W;
@@ -598,7 +664,10 @@ export class Renderer {
         const x = pos.getX(i) + world / 2, z = pos.getZ(i) + world / 2;
         const h = this.heightAt(x, z);
         pos.setXYZ(i, x, h, z);
-        uv.setXY(i, x / 90, z / 90);
+        // ripples run across the wind and bend along each dune's contour lines: shifting the
+        // ripple coordinate by height makes the crests follow the slope smoothly
+        const ca = Math.cos(0.35), sa = Math.sin(0.35);
+        uv.setXY(i, (x * ca - z * sa) / 90, (x * sa + z * ca + h * 0.7) / 90);
         let fused = 0;
         for (const p of map.pans) fused = Math.max(fused, 1 - sm(Math.min(1, Math.max(0, (Math.hypot(x - p.x, z - p.y) - p.r) / 90))));
         const out = Math.min(1, Math.max(0, -x, x - world, -z, z - world) / 600);
@@ -613,10 +682,10 @@ export class Renderer {
     };
     const geo = terrainGeo(seg);
     const t = this.tex.sand;
-    const terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    const terrain = new THREE.Mesh(geo, this.sandGlints(new THREE.MeshStandardMaterial({
       map: t.map, normalMap: t.normalMap, roughnessMap: t.roughnessMap, vertexColors: true,
       normalScale: new THREE.Vector2(0.9, 0.9), roughness: 1, envMapIntensity: 0.4,
-    }));
+    })));
     terrain.receiveShadow = true; terrain.castShadow = this.P.terrainShadow;
     terrain.layers.set(MAIN_ONLY);
     this.terrain = terrain;
@@ -752,11 +821,17 @@ export class Renderer {
       ge.deleteAttribute('normal'); ge.deleteAttribute('uv');
       ge = mergeVertices(ge);
       const p = ge.attributes.position;
+      const ao = new Float32Array(p.count * 3);
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-        const k = 0.72 + fbm3(x * 1.3 + v * 10, y * 1.3, z * 1.3, 4) * 0.6;
+        const n = fbm3(x * 1.3 + v * 10, y * 1.3, z * 1.3, 4);
+        const k = 0.72 + n * 0.6;
         p.setXYZ(i, x * k, (y < 0 ? y * 0.45 : y) * k, z * k);
+        // cavity AO: pushed-in areas and the base where the rock meets the sand are darker
+        const a = Math.min(1, 0.45 + n * 0.75) * (0.6 + 0.4 * Math.min(1, Math.max(0, y + 0.35) * 1.6));
+        ao[i * 3] = ao[i * 3 + 1] = ao[i * 3 + 2] = a;
       }
+      ge.setAttribute('color', new THREE.BufferAttribute(ao, 3));
       ge.computeVertexNormals();
       return ge;
     };
@@ -783,13 +858,19 @@ export class Renderer {
       let ge = new THREE.LatheGeometry(prof, 28);
       ge.deleteAttribute('normal'); ge.deleteAttribute('uv');
       ge = mergeVertices(ge, 1e-4);
-      const p = ge.attributes.position;
+      const p = ge.attributes.position, ao = new Float32Array(p.count * 3);
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
         const n = fbm3(x * 2.2 + v * 7, y * 5, z * 2.2, 4);
-        const k = 0.85 + n * 0.35 + Math.sin(y * 34 + n * 3) * 0.035;
+        const strata = Math.sin(y * 34 + n * 3);
+        const k = 0.85 + n * 0.35 + strata * 0.035;
         p.setXYZ(i, x * k, y, z * k);
+        // strata grooves and the shaded neck under the cap get darker
+        const neck = Math.exp(-(((y - 0.7) / 0.12) ** 2));
+        const a = (0.62 + n * 0.5 + strata * 0.08) * (1 - neck * 0.3) * (0.7 + 0.3 * Math.min(1, y * 5));
+        ao[i * 3] = ao[i * 3 + 1] = ao[i * 3 + 2] = Math.min(1, a);
       }
+      ge.setAttribute('color', new THREE.BufferAttribute(ao, 3));
       ge.computeVertexNormals();
       return ge;
     });
