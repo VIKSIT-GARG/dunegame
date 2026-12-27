@@ -27,7 +27,8 @@ const C = {
   FLARE_BLIND: 3,
   THUMPERS: 2,
   THUMPER_TIME: 6,
-  ERUPT_WINDUP: 0.44,
+  ERUPT_WINDUP: K.ERUPT_WINDUP,
+  BOT_WINDUP: 0.44,
   ERUPT_RADIUS: 92,
   ERUPT_MISS_STUN: 1.6,
   ERUPT_HIT_STUN: 0.5,
@@ -382,6 +383,12 @@ class Room {
     const seq = Number(inp.s) | 0;
     if (seq <= p.ack && p.queue.length === 0 && seq !== 0) return;
     p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, brake: !!inp.brake, d: !!inp.d, w: !!inp.w, f: !!inp.f, h: !!inp.h, e: !!inp.e });
+    // A strike locks the current position. Don't make it wait behind stale
+    // steering packets or acknowledge any movement before it is simulated.
+    if (inp.e && p.role === ROLE.BURROWER && p.queue.length > 1) {
+      p.queue.at(-1).e = false;
+      p.queue[0].e = true;
+    }
     if (p.queue.length > 20) {
       // client is far ahead (lag spike): keep the newest few but don't lose any presses
       const dropped = p.queue.splice(0, p.queue.length - 3);
@@ -453,12 +460,12 @@ class Room {
 
   tryErupt(p) {
     if (p.role !== ROLE.BURROWER || p.ecd > 0 || p.stun > 0 || p.windT > 0 || this.phase !== 'hunt') return;
-    p.windT = C.ERUPT_WINDUP;
-    p.stun = C.ERUPT_WINDUP;
+    const duration = p.isBot ? C.BOT_WINDUP : C.ERUPT_WINDUP;
+    p.windT = p.stun = duration;
     p.vx = p.vy = 0;
-    const q = { k: 'warn', id: p.id, x: Math.round(p.x), y: Math.round(p.y) };
+    const q = { k: 'warn', id: p.id, duration, x: Math.round(p.x), y: Math.round(p.y) };
     this.events.push(q);
-    this.quakes.push({ kind: 'warn', x: p.x, y: p.y, age: 0, roll: Math.random() });
+    this.quakes.push({ kind: 'warn', duration, x: p.x, y: p.y, age: 0, roll: Math.random() });
   }
 
   erupt(b) {
@@ -506,7 +513,7 @@ class Room {
     for (const q of this.quakes) {
       if (q.age < d.react || q.roll > d.notice) continue;   // human-like reaction time
       const dd = Math.sqrt(dist2(q.x, q.y, p.x, p.y));
-      if (q.kind === 'warn' && q.age < C.ERUPT_WINDUP + 0.1) {
+      if (q.kind === 'warn' && q.age < q.duration + 0.1) {
         warnNear = Math.min(warnNear, dd);
         if (dd < C.ERUPT_RADIUS + 90) { flee = q; urgent = true; }
       }
@@ -577,7 +584,7 @@ class Room {
       tr.last = this.tick;
       this.fitTrack(tr);
       // checked every tick: a head-on pass closes ~450 units/s, too fast for the think cadence
-      const lead = this.predictTrack(tr, C.ERUPT_WINDUP);
+      const lead = this.predictTrack(tr, C.BOT_WINDUP);
       if (tr.h.length >= bot.diff.commit && dist2(lead.x, lead.y, p.x, p.y) < bot.diff.erupt ** 2 && p.ecd <= 0 && p.stun <= 0 && Math.random() < bot.diff.strike * 0.5) {
         bot.want.e = true; bot.mem = null;
       }
@@ -641,13 +648,13 @@ class Room {
     const tr = bot.mem;
     if (tr) {
       // lead the target by the windup, so the eruption lands where it is going to be
-      const lead = this.predictTrack(tr, C.ERUPT_WINDUP);
+      const lead = this.predictTrack(tr, C.BOT_WINDUP);
       const dl = Math.sqrt(dist2(lead.x, lead.y, p.x, p.y));
       // intercept: the earliest point on its predicted path we can reach a windup before it does
       const speed = K.BURROW_SPEED * (p.crown ? K.CROWN_MULT : 1) * (p.dusk ? K.DUSK_MULT : 1);
       aim = lead;
       for (let t = 0.1; t <= 4; t += 0.1) {
-        const q = this.predictTrack(tr, t + C.ERUPT_WINDUP);
+        const q = this.predictTrack(tr, t + C.BOT_WINDUP);
         if (q.x < 40 || q.y < 40 || q.x > C.WORLD - 40 || q.y > C.WORLD - 40) break;
         if (Math.sqrt(dist2(q.x, q.y, p.x, p.y)) <= speed * t) { aim = q; break; }
       }
@@ -739,6 +746,9 @@ class Room {
           p.windT -= dt;
           if (p.windT <= 1e-9) { p.windT = 0; if (hunt) this.erupt(p); else p.stun = 0; }
         }
+        // A catch-up step must not tick down the lock twice or let the
+        // hunter swim away from the spot skimmers were warned about.
+        if (p.windT > 0) { p.stun = p.windT; continue; }
         if (moves === 0) break;          // waiting for this player's next input: hold still
         const res = stepPlayer(p, p.input, dt, this.simMap);
         p.boosting = res.boosting; p.braking = !!res.braking;
