@@ -258,7 +258,19 @@ class Room {
   }
 
   // ---------- players ----------
+  // Play Now can replace an unthreatened bot without adding a survivor to
+  // an ongoing hunt. Keep party rules and the end of a close round intact.
+  openSkimmer() {
+    if (this.mode !== 'public' || this.phase !== 'hunt' || this.lastLight) return null;
+    for (const p of this.players.values()) {
+      if (p.isBot && p.alive && p.role === ROLE.SKIMMER && !this.dangerFor(p) && !p.dashT && p.fuel >= C.DASH_COST) return p;
+    }
+    return null;
+  }
+
   addPlayer(name, isBot = false, prefs = {}) {
+    const seat = !isBot && this.openSkimmer();
+    if (seat) this.players.delete(seat.id);
     const used = new Set([...this.players.values()].map(p => p.color));
     let color = prefs.color && COLORS.includes(prefs.color) && !used.has(prefs.color) ? prefs.color : null;
     color = color || COLORS.find(c => !used.has(c)) || pick(COLORS);
@@ -274,7 +286,13 @@ class Room {
     };
     this.players.set(p.id, p);
     if (!isBot && this.mode === 'party' && this.host === null) this.host = p.id;
-    if (this.phase === 'drop') this.resetPlayer(p);  // later joiners spectate until the next drop
+    if (this.phase === 'drop') this.resetPlayer(p);
+    if (seat) {
+      // Transfer the craft, never the bot's score, identity or input history.
+      for (const key of ['x', 'y', 'angle', 'fuel', 'dcd', 'flares', 'thumpersLeft', 'charge', 'shieldUsed', 'guardT', 'noiseT', 'noiseLvl']) p[key] = seat[key];
+      p.input.a = p.angle;
+      p.alive = true;
+    }
     if (!isBot) this.balanceBots();
     this.rosterDirty = true;
     return p;

@@ -556,3 +556,27 @@ T('danger readings are coarse, private to skimmers, and muted over safe glass', 
   assert.strictEqual(p.role, ROLE.SKIMMER);
   assert.ok(!room.events.some(e => e.k === 'erupt'));
 });
+
+T('Play Now hands off an available skimmer, never a hunter or a late spectator seat', () => {
+  const lobby = new Lobby();
+  const entry = lobby.quickplay(), room = entry.room;
+  room.addPlayer('first');
+  room.startHunt();
+  const bot = skimmers(room).find(p => p.isBot);
+  place(bot, room.map.pans[0].x, room.map.pans[0].y);
+  for (const other of skimmers(room)) if (other.isBot && other !== bot) other.fuel = 0;
+  bot.score = 10; bot.fuel = 37; bot.charge = 3;
+  const before = skimmers(room).length;
+  assert.strictEqual(lobby.quickplay(), entry);
+  const joined = room.addPlayer('new');
+  assert.ok(joined.alive && !joined.isBot && !room.players.has(bot.id));
+  assert.strictEqual(joined.x, bot.x);
+  assert.strictEqual(joined.charge, 3);
+  assert.strictEqual(joined.score, 0);
+  assert.strictEqual(joined.fuel, 37);
+  assert.strictEqual(skimmers(room).length, before);
+  assert.strictEqual(burrowers(room).length, 1);
+  assert.notStrictEqual(lobby.quickplay(), entry);
+  room.lastLight = 1;
+  assert.strictEqual(room.openSkimmer(), null);
+});
