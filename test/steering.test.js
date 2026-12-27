@@ -43,3 +43,17 @@ test('skimmers turn 90 degrees in four ticks, reverse in eight and take the shor
   tick(Math.PI);
   assert.equal(p.angle, 4.2 / K.TICK_RATE);
 });
+
+test('holding a course slides past a head-on rock without crossing it or changing heading', () => {
+  const map = { pans: [], obstacles: [{ x: 900, y: 900, r: 28 }] };
+  for (const offset of [-2, 0, 2]) {
+    const p = { role: ROLE.SKIMMER, x: 800, y: 900 + offset, angle: 0, fuel: 60 };
+    for (let i = 0; i < 60; i++) {
+      stepPlayer(p, { a: 0 }, 1 / K.TICK_RATE, map);
+      assert.ok(Math.hypot(p.x - 900, p.y - 900) >= 28 + K.SKIM_RADIUS - 1e-8);
+      assert.equal(p.angle, 0);
+    }
+    assert.ok(p.x > 950);
+    if (offset) assert.equal(Math.sign(p.y - 900), Math.sign(offset));
+  }
+});
