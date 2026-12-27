@@ -85,3 +85,15 @@ test('no queued dash, stale heading or elapsed time leaks through intermission',
   room.startDrop();
   assert.equal(p.queue.length, 0);
 });
+
+test('late snapshot replays a braked turn and a directional dash exactly once', async () => {
+  const n = await client();
+  const [brake] = n.update(dt, { a: Math.PI / 2, brake: true });
+  assert.equal(brake.brake, true);
+  const afterBrake = { ...n.pred };
+  n.update(2 * dt, { a: Math.PI, dash: true });
+  const afterDash = { ...n.pred };
+  assert.ok(afterDash.x < afterBrake.x - 20);
+  n.onState({ k: 1, ph: 'drop', me: { ...me, ...afterBrake, a: afterBrake.angle, ack: 1 } }, 3 * dt);
+  assert.deepEqual(n.pred, afterDash);
+});

@@ -20,8 +20,8 @@ const C = {
   FUEL_BIG: 24,
   FUEL_PICKUPS: 260,
   PICKUP_REACH: K.SKIM_RADIUS + 14,
-  DASH_COST: 18,
-  DASH_CD: 2.5,
+  DASH_COST: K.DASH_COST,
+  DASH_CD: K.DASH_CD,
   FLARES: 1,
   FLARE_RADIUS: 260,
   FLARE_BLIND: 3,
@@ -258,12 +258,24 @@ class Room {
   }
 
   // ---------- players ----------
+  // Play Now can replace an unthreatened bot without adding a survivor to
+  // an ongoing hunt. Keep party rules and the end of a close round intact.
+  openSkimmer() {
+    if (this.mode !== 'public' || this.phase !== 'hunt' || this.lastLight) return null;
+    for (const p of this.players.values()) {
+      if (p.isBot && p.alive && p.role === ROLE.SKIMMER && !this.dangerFor(p) && !p.dashT && p.fuel >= C.DASH_COST) return p;
+    }
+    return null;
+  }
+
   addPlayer(name, isBot = false, prefs = {}) {
+    const seat = !isBot && this.openSkimmer();
+    if (seat) this.players.delete(seat.id);
     const used = new Set([...this.players.values()].map(p => p.color));
     let color = prefs.color && COLORS.includes(prefs.color) && !used.has(prefs.color) ? prefs.color : null;
     color = color || COLORS.find(c => !used.has(c)) || pick(COLORS);
     const p = {
-      id: uid(), name: (name || 'Skimmer').slice(0, 16), isBot, color, hull: Number(prefs.hull) % 3 || 0,
+      id: uid(), name: (name || 'Skimmer').slice(0, 16), isBot, color, hull: SIM.HULLS[Number(prefs.hull)] ? Number(prefs.hull) : 0,
       role: ROLE.SKIMMER, x: C.WORLD / 2, y: C.WORLD / 2, angle: 0, vx: 0, vy: 0,
       fuel: K.FUEL_START, dashT: 0, stun: 0, crown: 0, dusk: 0,
       input: { a: 0, b: false }, queue: [], ack: 0,
@@ -274,7 +286,13 @@ class Room {
     };
     this.players.set(p.id, p);
     if (!isBot && this.mode === 'party' && this.host === null) this.host = p.id;
-    if (this.phase === 'drop') this.resetPlayer(p);  // later joiners spectate until the next drop
+    if (this.phase === 'drop') this.resetPlayer(p);
+    if (seat) {
+      // Transfer the craft, never the bot's score, identity or input history.
+      for (const key of ['x', 'y', 'angle', 'fuel', 'dcd', 'flares', 'thumpersLeft', 'charge', 'shieldUsed', 'guardT', 'noiseT', 'noiseLvl']) p[key] = seat[key];
+      p.input.a = p.angle;
+      p.alive = true;
+    }
     if (!isBot) this.balanceBots();
     this.rosterDirty = true;
     return p;
@@ -308,7 +326,7 @@ class Room {
     const wanted = this.wantedBots();
     for (let i = bots.length; i < wanted; i++) {
       const taken = new Set([...this.players.values()].map(b => b.name));
-      bots.push(this.addPlayer(BOT_NAMES.find(n => !taken.has(n)) || 'Drone', true));
+      bots.push(this.addPlayer(BOT_NAMES.find(n => !taken.has(n)) || 'Drone', true, { hull: bots.length % SIM.HULLS.length }));
     }
     while (bots.length > wanted) { const b = bots.pop(); this.players.delete(b.id); this.rosterDirty = true; }
     for (const b of this.players.values()) if (b.isBot) b.bot.diff = DIFFICULTY[this.settings.difficulty] || DIFFICULTY.normal;
@@ -324,6 +342,10 @@ class Room {
     p.queue.length = 0;
     p.starve = 0;
     p.fuel = K.FUEL_START;
+    p.braking = false;
+    p.charge = 0;
+    p.shieldUsed = false;
+    p.guardT = 0;
     p.dashT = 0; p.stun = 0; p.windT = 0; p.outT = 0; p.blindT = 0;
     p.dcd = 0; p.ecd = 0;
     p.flares = C.FLARES;
@@ -352,13 +374,13 @@ class Room {
     return best || { x: C.WORLD / 2, y: C.WORLD / 2 };
   }
 
-  // input from a client: { s: seq, a: angle, b: boost, d: dash, f: flare, h: thumper, e: erupt }
+  // input from a client: { s: seq, a: angle, b: boost, brake: air brake, d: dash, f: flare, h: thumper, e: erupt }
   queueInput(id, inp) {
     const p = this.players.get(id);
     if (!p || p.isBot || (this.phase !== 'hunt' && this.phase !== 'drop')) return;
     const seq = Number(inp.s) | 0;
     if (seq <= p.ack && p.queue.length === 0 && seq !== 0) return;
-    p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, d: !!inp.d, f: !!inp.f, h: !!inp.h, e: !!inp.e });
+    p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, brake: !!inp.brake, d: !!inp.d, f: !!inp.f, h: !!inp.h, e: !!inp.e });
     if (p.queue.length > 20) {
       // client is far ahead (lag spike): keep the newest few but don't lose any presses
       const dropped = p.queue.splice(0, p.queue.length - 3);
@@ -390,9 +412,8 @@ class Room {
 
   tryDash(p) {
     if (p.role !== ROLE.SKIMMER || p.dcd > 0 || p.fuel < C.DASH_COST) return;
-    p.fuel -= C.DASH_COST;
-    p.dashT = K.DASH_TIME;
-    p.dcd = C.DASH_CD;
+    SIM.launchDash(p, p.input.a);
+    p.dcd = SIM.HULLS[p.hull].dashCD || C.DASH_CD;
     this.setNoise(p, C.NOISE_DASH, C.NOISE_DASH_T);
   }
 
@@ -403,7 +424,12 @@ class Room {
     for (const b of this.players.values()) {
       if (!b.alive || b.role !== ROLE.BURROWER) continue;
       if (dist2(b.x, b.y, p.x, p.y) > C.FLARE_RADIUS ** 2) continue;
-      if (b.windT > 0) { p.score += C.PTS_FLARE_WINDUP; this.rosterDirty = true; }
+      if (b.windT > 0) {
+        // A well-timed flare interrupts the strike for everyone in its radius.
+        b.windT = 0; b.stun = 0; b.ecd = C.ERUPT_CD;
+        p.score += C.PTS_FLARE_WINDUP; this.rosterDirty = true;
+        this.events.push({ k: 'interrupt', id: b.id, by: p.id, x: b.x, y: b.y });
+      }
       b.blindT = C.FLARE_BLIND;
       if (b.bot) b.bot.mem = null;
     }
@@ -434,6 +460,16 @@ class Room {
       if (!s.alive || s.role !== ROLE.SKIMMER) continue;
       if (dist2(s.x, s.y, b.x, b.y) >= R2) continue;
       if (this.onPan(s.x, s.y)) continue;             // glass protects (current, cracked radius)
+      if (s.guardT > 0) continue;
+      if (s.charge === K.SHIELD_CHARGE) {
+        s.charge = 0;
+        s.shieldUsed = true;
+        s.guardT = 1; // overlapping attacks cannot consume the escape window
+        s.dcd = 0;
+        s.fuel = Math.max(s.fuel, C.DASH_COST + 4);
+        this.events.push({ k: 'block', id: s.id, by: b.id });
+        continue;
+      }
       this.eat(s, b);
       hit++;
     }
@@ -671,6 +707,7 @@ class Room {
         if (moves === 0) { p.starve = (p.starve || 0) + 1; moves = p.starve > 4 ? 1 : 0; }
         else p.starve = 0;
       }
+      p.guardT = Math.max(0, p.guardT - dt);
       p.dcd = Math.max(0, p.dcd - dt);
       p.ecd = Math.max(0, p.ecd - dt);
       p.blindT = Math.max(0, p.blindT - dt);
@@ -680,7 +717,7 @@ class Room {
         if (!p.isBot && p.queue.length && moves > 0) {
           const q = p.queue.shift();
           if (Number.isFinite(q.a)) p.input.a = q.a;
-          p.input.b = q.b;
+          p.input.b = q.b; p.input.brake = q.brake;
           press = q;
           if (q.s) p.ack = q.s;
         }
@@ -695,24 +732,30 @@ class Room {
         }
         if (moves === 0) break;          // waiting for this player's next input: hold still
         const res = stepPlayer(p, p.input, dt, this.simMap);
-        p.boosting = res.boosting;
+        p.boosting = res.boosting; p.braking = !!res.braking;
       }
     }
 
-    if (hunt) {
-      // fuel pickups (skimmers only)
-      const reach2 = C.PICKUP_REACH ** 2;
+    // Crystals are collectible from the moment they appear, including the drop.
+    if (hunt || this.phase === 'drop') {
       for (const p of this.players.values()) {
         if (!p.alive || p.role !== ROLE.SKIMMER) continue;
+        const reach2 = (C.PICKUP_REACH * (SIM.HULLS[p.hull].scoop || 1)) ** 2;
         for (const s of this.shards.values()) {
           if (dist2(p.x, p.y, s.x, s.y) >= reach2) continue;
           const big = s.v > 1;
           p.fuel = Math.min(K.FUEL_MAX, p.fuel + (big ? C.FUEL_BIG : C.FUEL_SMALL));
+          // Bots gather crystals continuously. Let them bank partial charge
+          // for a future pilot, but reserve the one-hit save for human players.
+          const cap = p.isBot ? K.SHIELD_CHARGE - 1 : K.SHIELD_CHARGE;
+          if (!p.shieldUsed) p.charge = Math.min(cap, p.charge + (big ? 2 : 1));
           this.setNoise(p, big ? C.NOISE_PICK_BIG : C.NOISE_PICK, C.NOISE_PICK_T);
           this.removeShard(s.id);
           this.skimEvents.push({ k: 'pick', id: p.id, x: s.x, y: s.y, big: big ? 1 : 0 });
         }
       }
+    }
+    if (hunt) {
       // survival points
       for (const p of this.players.values()) {
         if (!p.alive || p.role !== ROLE.SKIMMER) continue;
@@ -741,7 +784,7 @@ class Room {
   }
 
   noiseOf(p) {
-    let n = p.fuel <= 0 ? C.NOISE_EMPTY : p.boosting ? C.NOISE_BOOST : C.NOISE_CRUISE;
+    let n = p.braking ? 0.10 : p.fuel <= 0 ? C.NOISE_EMPTY : p.boosting ? (SIM.HULLS[p.hull].boostNoise || C.NOISE_BOOST) : C.NOISE_CRUISE;
     if (p.noiseT > 0) n = Math.max(n, p.noiseLvl);
     if (this.onPan(p.x, p.y)) n *= C.NOISE_GLASS_MULT;
     return n;
@@ -814,8 +857,24 @@ class Room {
       fuel: r2(p.fuel), dcd: r2(p.dcd), flares: p.flares, thumpers: p.thumpersLeft, ecd: r2(p.ecd),
       crown: p.crown ? 1 : 0, dusk: p.dusk ? 1 : 0, alive: p.alive && this.phase !== 'lobby', score: p.score,
       blind: r2(p.blindT), windup: r2(p.windT), noise: r2(p.noise),
+      shield: p.role === ROLE.SKIMMER && p.alive ? (p.shieldUsed ? -1 : p.charge) : undefined,
+      guard: p.guardT > 0 ? r2(p.guardT) : undefined,
+      danger: p.role === ROLE.SKIMMER && p.alive && this.phase === 'hunt' ? this.dangerFor(p) : undefined,
       tr: p.role === ROLE.BURROWER && p.alive && this.phase === 'hunt' ? this.tremorsFor(p) : undefined,
     };
+  }
+
+  // Coarse proximity only. No hidden positions, direction, count, or IDs.
+  dangerFor(p) {
+    if (this.onPan(p.x, p.y)) return 0;
+    let level = 0;
+    for (const b of this.players.values()) {
+      if (!b.alive || b.role !== ROLE.BURROWER || b.stun > 0 && !b.windT) continue;
+      const d = dist2(p.x, p.y, b.x, b.y);
+      if (d < 160 ** 2) return 2;
+      if (d < 320 ** 2) level = 1;
+    }
+    return level;
   }
 
   // A burrower physically feels skimmers right above it: [[id, x, y, closeness 0..9]] within

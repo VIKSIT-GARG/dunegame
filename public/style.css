@@ -46,7 +46,7 @@ kbd { font: 600 11px var(--body); padding: 1px 5px; border-radius: 4px; border: 
 #name:focus { border-color: var(--glass); }
 
 .pickers { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-.swatches { display: flex; gap: 6px; flex-wrap: wrap; max-width: 220px; }
+.swatches { display: grid; gap: 6px; grid-template-columns: repeat(6, 24px); }
 .swatches button { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; }
 .swatches button[aria-checked=true] { border-color: var(--bone); box-shadow: 0 0 0 2px var(--dusk); }
 .hulls { display: flex; gap: 6px; }
@@ -109,7 +109,7 @@ dialog::backdrop { background: rgba(8, 6, 20, 0.6); }
 dialog h2 { margin: 0 0 14px; font: 700 30px var(--condensed); }
 dialog .row { grid-template-columns: 90px 1fr; margin: 10px 0; }
 dialog .toggle { margin: 10px 0; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr)); gap: 12px; }
 .cards article { padding: 12px 14px; border-radius: 10px; background: rgba(0,0,0,0.25); }
 .cards h3 { margin: 0 0 6px; font: 700 18px var(--condensed); color: var(--glass); }
 .cards article.hunger { background: rgba(224, 87, 59, 0.12); border: 1px solid rgba(224, 87, 59, 0.35); }
@@ -143,7 +143,7 @@ dialog form { margin-top: 16px; }
 #feed div { padding: 4px 10px; border-radius: 8px; background: var(--dusk-glass); animation: fade 6s forwards; }
 #feed .bad { color: #ffb59c; }
 @keyframes fade { 85% { opacity: 1; } 100% { opacity: 0; } }
-#stats { position: absolute; bottom: 132px; left: 12px; font: 12px var(--body); text-shadow: 0 1px 3px #000; color: rgba(243,230,207,0.7); white-space: nowrap; }
+#stats { position: absolute; bottom: 158px; left: 12px; font: 12px var(--body); text-shadow: 0 1px 3px #000; color: rgba(243,230,207,0.7); white-space: nowrap; }
 
 /* big role moments: hunt start, eaten, countdown */
 #moment { position: absolute; left: 50%; top: 27%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; text-shadow: 0 3px 18px rgba(0,0,0,0.85); }
@@ -169,7 +169,7 @@ dialog form { margin-top: 16px; }
 .gauges .lbl { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: rgba(243,230,207,0.65); text-transform: uppercase; letter-spacing: 0.12em; margin-bottom: 4px; }
 .gauges .lbl b { font: 700 17px var(--condensed); letter-spacing: 0.02em; color: var(--bone); text-transform: none; font-variant-numeric: tabular-nums; }
 #fuel .bar { position: relative; height: 12px; border-radius: 6px; background: rgba(0,0,0,0.35); overflow: hidden; }
-#fuel .bar::after { content: ""; position: absolute; left: 18%; top: 0; bottom: 0; width: 1px; background: rgba(243,230,207,0.35); } /* one dash worth of fuel */
+#fuel .bar::after { content: ""; position: absolute; left: 12%; top: 0; bottom: 0; width: 1px; background: rgba(243,230,207,0.35); } /* one dash worth of fuel */
 #fuelBar { display: block; height: 100%; width: 60%; border-radius: 6px; background: linear-gradient(90deg, #d9611e, var(--ember) 60%, #ffc890); box-shadow: 0 0 12px rgba(255,138,61,0.45); }
 #fuel.low .lbl b { color: var(--rust); }
 #fuel.low #fuelBar { background: var(--rust); animation: lowBlink 0.7s steps(2) infinite; }
@@ -219,6 +219,7 @@ dialog form { margin-top: 16px; }
 #blindOut span { font: 700 26px var(--condensed); font-variant-numeric: tabular-nums; }
 
 #minimap { position: absolute; bottom: 12px; right: 12px; width: 180px; height: 180px; border-radius: 12px; background: rgba(25, 26, 53, 0.78); border: 1px solid var(--line); }
+#minimap.selectable { pointer-events: auto; cursor: crosshair; touch-action: manipulation; }
 #minimap.blind { background: rgba(8, 6, 14, 0.82); border-color: rgba(224,87,59,0.35); }
 #bottomLeft { position: absolute; bottom: 14px; left: 12px; display: flex; gap: 8px; align-items: center; }
 .chip { border: 1px solid var(--line); background: var(--dusk-glass); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
@@ -286,29 +287,47 @@ dialog form { margin-top: 16px; }
 #coach ol { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 6px; font-size: 14px; line-height: 1.35; }
 #coach p { margin: 0; font-size: 13px; }
 
+/* Skimmer instruments */
+#defense, #shield, #charge { display: flex; align-items: center; gap: 8px; }
+#defense { justify-content: space-between; color: var(--bone); font-size: 12px; font-weight: 700; }
+#charge { gap: 3px; }
+#charge i { width: 10px; height: 10px; transform: skew(-16deg); border: 1px solid #b4e8ee66; background: #141329; }
+#charge .charged { background: #93fff0; box-shadow: 0 0 8px #71efea66; }
+#shield.armed, #proximity { color: #9dfaf1; }
+#proximity[data-level="1"] { color: #ffcf86; }
+#proximity[data-level="2"] { color: #ff937f; }
+#abBrake { touch-action: none; border: 2px solid #90e9ef96; color: #abf5fa; }
+#abBrake.pressed, #compass[aria-pressed=true] { background: #9ff9ee; color: #13192e; }
+#compass kbd { font-size: 10px; margin-left: 4px; }
+
 /* Reserve the centre for steering, and keep the controls clear of the map. */
-@media (max-width: 1680px) {
+@media (max-width: 1980px) {
   #bottomLeft .ghost { display: none; }
 }
-@media (max-width: 1100px) {
+@media (max-width: 1410px) {
   #bottomLeft { flex-direction: column; align-items: start; }
   #count { display: none; }
+}
+@media (max-width: 1100px) {
   #minimap { width: 146px; height: 146px; }
   #moment .big, #moment.eaten .big { font-size: 44px; }
   #moment .sub { font-size: 15px; }
   #moment .kicker { font-size: 12px; }
   #live { width: 178px; font-size: 12px; }
 }
-@media (max-width: 880px), (max-height: 520px) {
+@media (max-width: 954px), (max-height: 520px) {
   #minimap { width: 106px; height: 106px; right: 8px; bottom: 8px; }
   #bottomLeft { left: 8px; bottom: 8px; }
   .bottomHud { bottom: 12px; gap: 10px; }
-  .gauges { width: 174px; padding: 7px 10px; gap: 5px; }
+  .gauges { width: 184px; padding: 8px; gap: 5px; }
   .gauges .lbl { font-size: 10px; }
   .gauges .lbl b { font-size: 14px; }
   #noise.glass .lbl span::after, #fuel.empty .lbl span::after { display: none; }
   .abilities { gap: 8px; }
-  .ability { width: 50px; height: 50px; }
+  .ability { width: 48px; height: 48px; }
+  #charge i { width: 7px; }
+  #defense { font-size: 11px; }
+  #compass kbd { display: none; }
   .ability b { font-size: 12px; }
   #burrowHud .hint, #live ol, #feed { display: none; }
   #live { width: auto; padding: 5px 8px; top: 8px; right: 8px; }
@@ -322,9 +341,9 @@ dialog form { margin-top: 16px; }
   #roundInfo { font-size: 11px; letter-spacing: 0.1em; }
   #banner { font-size: 13px; white-space: normal; }
 }
-@media (max-width: 620px) {
+@media (max-width: 680px) {
   #minimap { top: 8px; bottom: auto; width: 88px; height: 88px; }
-  #bottomLeft { top: 8px; bottom: auto; }
+  #bottomLeft { top: 8px; bottom: auto; gap: 4px; }
   .chip { padding: 6px 8px; font-size: 11px; }
   #live { top: 100px; }
   #top { top: 8px; width: calc(100% - 190px); grid-template-columns: minmax(0, 1fr); }
@@ -334,11 +353,12 @@ dialog form { margin-top: 16px; }
   #counter b { font-size: 13px; }
   #banner, #lastLight { width: 86vw; font-size: 12px; padding: 3px 6px; }
   #skimHud { flex-direction: column; align-items: center; }
-  .gauges { width: min(90vw, 340px); grid-template-columns: 1fr 1fr; gap: 14px; }
+  .gauges { width: min(90vw, 340px); grid-template-columns: 1fr 1fr; column-gap: 14px; }
+  #defense { grid-column: 1 / -1; }
   #burrowHud .pack { width: 120px; }
   #coach { top: auto; bottom: 126px; max-width: calc(100vw - 16px); padding: 10px; }
   #coach ol, #coach p { font-size: 12px; }
-  #stats { bottom: 154px; }
+  #stats { bottom: 162px; }
 }
 @media (max-height: 520px) {
   #roundInfo, #moment .kicker, #coach, #live, #stats { display: none; }
@@ -352,4 +372,57 @@ dialog form { margin-top: 16px; }
 @media (pointer: coarse) {
   .ability kbd { display: none; }
   .ability { touch-action: manipulation; }
+}
+
+/* Glass Run */
+#glassRun { color: #ffdb8b; background: #edab2817; border-color: #ffda855c; }
+#glassRun em { float: right; color: #352218; background: #ffdb8b; border-radius: 5px; padding: 4px 8px; font: 800 11px var(--body); letter-spacing: 0.12em; }
+#racePanel, #retryRun, .racing :is(#top,#live,#count,#compass,#copyLink2,#abFlare,#abThump,#burrowHud,#noise,#defense,#bottomLeft .ghost) { display: none; }
+.racing #racePanel, .racing #retryRun { display: flex; }
+#racePanel, #raceMessage {
+  position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: rgba(17,16,36,.85);
+  border: 1px solid #ffda853d; border-radius: 14px; padding: 10px 20px; align-items: center;
+  gap: 25px; color: #ffda85; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+#racePanel b { display: block; color: var(--bone); font-size: 15px; }
+#racePanel strong { font: 700 30px var(--condensed); min-width: 4ch; text-align: center; }
+#raceMessage { top: 26%; pointer-events: auto; font-size: 15px; white-space: nowrap; cursor: pointer; }
+#raceMessage:disabled { pointer-events: none; cursor: default; }
+#retryRun { align-items: center; gap: 4px; }
+.racing .gauges { grid-template-columns: 1fr; }
+.racing #skimHud { align-items: center; }
+@media (max-height: 800px) {
+  #menu { padding-top: 20px; gap: 10px; }
+  .wordmark { font-size: 56px; }
+  .tagline { margin-bottom: 0; }
+  #menu .primary, #menu .secondary { padding: 10px 14px; font-size: 21px; }
+}
+@media (max-width: 680px) {
+  #racePanel { top: 8px; padding: 6px 12px; flex-direction: column; gap: 2px; }
+  #racePanel strong { font-size: 21px; }
+  #racePanel b { display: inline; font-size: 12px; }
+  #raceMessage { font-size: 12px; padding: 8px; }
+  #retryRun kbd { display: none; }
+}
+
+/* Selected hull */
+#menu { background: linear-gradient(90deg,#131224ef 0%,#151326dc 65%,transparent); }
+#hullPerk { color: var(--glass); font-weight: 600; }
+#hangar {
+  position: fixed; left: 420px; right: 0; top: 48%; transform: translateY(-50%);
+  display: grid; justify-items: center; pointer-events: none;
+}
+#craft { width: min(100%, 830px, 106vh); overflow: visible; }
+#craft .ship { filter: drop-shadow(-8px 18px 10px #180e29aa); }
+#craft:not([data-hull="0"]) .dart, #craft:not([data-hull="1"]) .manta, #craft:not([data-hull="2"]) .needle { display: none; }
+.shipName { text-align: center; text-shadow: 0 2px 12px #170e28; }
+.shipName span { display: block; text-transform: uppercase; font-size: 12px; letter-spacing: .24em; font-weight: 700; }
+.shipName strong { font: 700 48px/1.1 var(--condensed); }
+@media (max-width: 800px) {
+  #hangar { display: none; }
+  #menu { background: #151326e0; }
+}
+@media (max-width: 390px) {
+  .wordmark { font-size: 52px; }
+  #menu { gap: 10px; }
 }

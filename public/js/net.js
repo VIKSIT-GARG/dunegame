@@ -4,7 +4,7 @@ const SIM = globalThis.SSSim;
 const DT = 1 / SIM.K.TICK_RATE;
 const INTERP_DELAY = 0.1;      // seconds behind the newest snapshot that remote players are drawn
 // server rule constants the prediction needs (docs/hunger-spec.md)
-const DASH_COST = 18;
+const DASH_COST = SIM.K.DASH_COST;
 const ERUPT_WINDUP = 0.44;   // keep in step with C.ERUPT_WINDUP in src/game.js
 
 const lerpAngle = (a, b, t) => {
@@ -98,7 +98,7 @@ export class Net {
     // drop acknowledged inputs, then replay the rest on top of the server state
     while (this.pending.length && this.pending[0].s <= me.ack) this.pending.shift();
     for (const inp of this.pending) {
-      if (inp.pd && auth.role === 0) { auth.dashT = SIM.K.DASH_TIME; auth.fuel = Math.max(0, auth.fuel - DASH_COST); }
+      if (inp.pd && auth.role === 0) SIM.launchDash(auth, inp.a);
       if (inp.pe && auth.role === 1) auth.stun = Math.max(auth.stun, ERUPT_WINDUP);
       SIM.stepPlayer(auth, inp, DT, this.simMap || this.map);
     }
@@ -126,10 +126,10 @@ export class Net {
     this.acc += Math.min(dt, DT * 4);
     while (this.acc + 1e-9 >= DT) {
       this.acc = Math.max(0, this.acc - DT);
-      const inp = { s: ++this.seq, a: input.a, b: !!input.b, d: !!input.dash, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
+      const inp = { s: ++this.seq, a: input.a, b: !!input.b, brake: !!input.brake, d: !!input.dash, f: !!input.flare, h: !!input.thump, e: !!input.erupt };
       input.dash = input.flare = input.thump = input.erupt = false;
       if (inp.d && this.dashReady) {
-        this.pred.dashT = SIM.K.DASH_TIME; this.pred.fuel = Math.max(0, this.pred.fuel - DASH_COST);
+        SIM.launchDash(this.pred, inp.a);
         this.dashReady = false; inp.pd = true;
       }
       if (inp.e && this.eruptReady) { this.pred.stun = Math.max(this.pred.stun, ERUPT_WINDUP); this.eruptReady = false; inp.pe = true; }

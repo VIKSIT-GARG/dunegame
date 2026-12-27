@@ -1,7 +1,8 @@
 // The Hunger client: menu, party lobby, networking, HUD and input.
 // Rendering lives in renderer.js and lite.js, prediction and interpolation in net.js.
+import { GlassRun, courseMap, drawRun, readRecord, RECORD_KEY, seconds } from './glass-run.js';
 import { LiteRenderer } from './lite.js';
-import { Steering } from './steering.js';
+import { Steering, glassHeading, glassObstacles, nearestGlass } from './steering.js';
 import { Renderer, PRESETS, GROUND_SCALE_Y } from './renderer.js';
 import { Net } from './net.js';
 import { sfx, setVolume, unlock } from './audio.js';
@@ -12,7 +13,7 @@ const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae'
 const DEMO_SEED = 0x5a1d;
 const SIM = window.SSSim;
 // rule constants mirrored from docs/hunger-spec.md (HUD only; the server is authoritative)
-const RULES = { DASH_COST: 18, DASH_CD: 2.5, ERUPT_CD: 2.2, ERUPT_R: 92, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
+const RULES = { DASH_COST: SIM.K.DASH_COST, DASH_CD: SIM.K.DASH_CD, ERUPT_CD: 2.2, ERUPT_R: 92, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
 const NOISE = { cruise: 0.25, boost: 0.7, dash: 1.0, pick: 0.6, pickBig: 0.9, flare: 1.0, empty: 0.1 };
 
 // ---------- settings (persisted)
@@ -72,7 +73,18 @@ function guessQuality() {
 // ---------- menu: name, colour, hull
 $('name').value = prefs.name;
 $('colors').innerHTML = COLORS.map(c => `<button role="radio" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('');
+const perks = [
+  'Dash recharges in 2 seconds',
+  'Collect crystals from 50% farther away',
+  'Make 36% less noise while boosting',
+];
+if (!SIM.HULLS[prefs.hull]) prefs.hull = 0;
 function syncPickers() {
+  const i = prefs.hull;
+  $('craft').style.color = prefs.color;
+  $('craft').dataset.hull = i;
+  $('shipTitle').textContent = SIM.HULLS[i].name;
+  $('hullPerk').textContent = SIM.HULLS[i].name + ' · ' + perks[i];
   for (const b of $('colors').children) b.setAttribute('aria-checked', b.dataset.c === prefs.color);
   for (const b of $('hulls').children) b.setAttribute('aria-checked', Number(b.dataset.hull) === prefs.hull);
 }
@@ -86,7 +98,7 @@ function showInvite() {
   $('partyInvite').classList.toggle('hidden', !invitedTo);
   $('inviteCode').textContent = invitedTo || '';
   $('party').firstChild.textContent = invitedTo ? 'Join party' : 'Party';
-  $('party').querySelector('small').textContent = invitedTo ? 'Your friends are waiting in the lobby.' : 'Make a private lobby for friends. You choose the rules.';
+  $('party').querySelector('small').textContent = invitedTo ? 'Your friends are waiting in the lobby.' : 'Invite friends and set your own rules.';
 }
 showInvite();
 const myName = () => { const n = $('name').value.trim() || 'Skimmer'; save('name', n); return n; };
@@ -138,7 +150,7 @@ function freshGame() {
   return {
     ph: null, ll: 0, role: 0, rd: 0, rn: 0, huntAt: -1e9, eatenAt: -1e9,
     roundEnd: null, matchEnd: null, blindUntil: 0, prevBlindFlag: false,
-    warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
+    guide: null, danger: 0, warns: [], ripples: [], lastRippleK: -1, rpView: [], rpTick: 0,
     dusk: 0, duskSent: -1, noise: 0, noiseRaw: 0, dashNoise: 0, pickNoise: 0, pickNoiseV: 0, flareNoise: 0,
     prevDashT: 0, maxThumpers: 0, lowWarned: 0, lastCount: -1, view: [],
   };
@@ -164,7 +176,17 @@ function connect(first) {
     history.replaceState(null, '', invitedTo ? `/r/${invitedTo}` : '/');
   };
 }
-function leave() { leaving = true; invitedTo = null; showInvite(); if (ws) ws.close(); }
+function leave() {
+  if (run) {
+    run = null;
+    $('hud').classList.remove('racing');
+    $('raceMessage').classList.add('hidden');
+    show('menu');
+    renderer.buildWorld(WORLD, window.SSWorld.generateMap(WORLD, DEMO_SEED));
+    return;
+  }
+  leaving = true; invitedTo = null; showInvite(); if (ws) ws.close();
+}
 $('leaveLobby').onclick = leave;
 $('leaveGame').onclick = leave;
 const send = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
@@ -343,13 +365,25 @@ function onEvent(ev, m) {
   switch (ev.k) {
     case 'warn': {
       R('warn', ev.x, ev.y);
-      G.warns.push({ x: ev.x, y: ev.y, t: now });
+      G.warns.push({ id: ev.id, x: ev.x, y: ev.y, t: now });
       const d = distTo(ev.x, ev.y), p = ev.id === myId ? 0.8 : fall(d, 1100);
       if (p > 0.05) { sfx.warn(p, panOf(ev.x)); R('shake', 4 * p); }
-      if (G.role === 0 && d < 260 && ev.id !== myId) banner('The sand is cracking under you. Move!', 'hot', 1.6);
+      if (G.role === 0 && d < 260 && ev.id !== myId) banner(m.me?.flares ? 'Strike incoming! Dash or flare!' : 'Strike incoming! Get clear!', 'hot', 0.8);
       return;
     }
+    case 'block':
+      if (ev.id === myId) {
+        sfx.hit();
+        banner('Shield broke · Dash ready!', 'cool', 1.6);
+      } else if (ev.by === myId) banner('Shield shattered', 'hot', 1.4);
+      return;
+    case 'interrupt':
+      G.warns = G.warns.filter(w => w.id !== ev.id);
+      R('interrupt', ev.x, ev.y);
+      if (ev.by === myId) banner('Eruption canceled · +2', 'cool', 1.6);
+      return;
     case 'erupt': {
+      for (const w of G.warns) if (w.id === ev.id) w.done = true;
       R('erupt', ev.x, ev.y, !!ev.hit);
       const d = distTo(ev.x, ev.y), p = ev.id === myId ? 1 : fall(d, 1200);
       if (p > 0.03) { sfx.erupt(p, panOf(ev.x)); R('shake', 26 * p); R('flashOnce', 0.5 * p); }
@@ -407,10 +441,11 @@ function onEvent(ev, m) {
 function onPhase(prev, ph, m) {
   const me = m.me || {};
   if (ph === 'drop') {
+    G.danger = 0;
     G.roundEnd = null; G.matchEnd = null; G.maxThumpers = me.thumpers || 0; G.warns.length = 0; G.ripples.length = 0; G.lowWarned = 0;
     $('results').classList.add('hidden');
-    const controls = matchMedia('(pointer: coarse)').matches ? 'Touch to steer · Two fingers to boost' : 'WASD, arrows or mouse to steer · Space to boost';
-    moment('skim', roundLabel(), 'The sand is still', controls, 3.2);
+    const controls = matchMedia('(pointer: coarse)').matches ? 'Drag to steer · Two fingers boost · Hold Brake to turn' : 'WASD, arrows or mouse · Space boosts · X brakes';
+    moment('skim', roundLabel(), 'Grab crystals to shield up', controls, 3.2);
   } else if (ph === 'hunt') {
     G.huntAt = performance.now() / 1000;
     $('results').classList.add('hidden');
@@ -423,7 +458,7 @@ function onPhase(prev, ph, m) {
 }
 function huntMoment(role) {
   if (role === 1) { moment('hunger', roundLabel(), 'You are the Hunger', 'Follow the ripples. Click or Space to erupt.', 3.6, 2); sfx.hungerRise(); }
-  else { moment('skim', 'You are a skimmer', 'Stay quiet. Stay fueled.', 'It hunts by sound. Glass halves your noise.', 3.4, 2); sfx.tick(true); }
+  else { moment('skim', 'You are a skimmer', 'Stay quiet. Stay fueled.', 'Tap the map to glide to safety on glass.', 3.4, 2); sfx.tick(true); }
 }
 function showCoach() {
   const n = Number(localStorage.getItem('hunger_coach') || 0);
@@ -522,6 +557,23 @@ const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th'
 
 // ---------- HUD (per state message)
 const fmt = t => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
+$('charge').innerHTML = '<i></i>'.repeat(SIM.K.SHIELD_CHARGE);
+const MAP_PAD = 11;
+function glide(point) {
+  const p = net.pred;
+  if (run || !p || p.role !== 0) return;
+  if (!point && G.guide) { G.guide = null; return; }
+  const pans = pansNow().pans;
+  const index = nearestGlass(point || p, pans);
+  if (index < 0) return;
+  G.guide = { index, rocks: glassObstacles(map.obstacles, SIM.K.SKIM_RADIUS) };
+}
+$('compass').onclick = () => glide();
+mini.addEventListener('click', e => {
+  const bounds = mini.getBoundingClientRect();
+  const world = f => (f * mini.width - MAP_PAD) * WORLD / (mini.width - MAP_PAD * 2);
+  glide({ x: world((e.clientX - bounds.left) / bounds.width), y: world((e.clientY - bounds.top) / bounds.height) });
+});
 $('noiseSegs').innerHTML = '<i></i>'.repeat(10);
 let liveKey = '';
 const liveLast = new Map();
@@ -558,6 +610,7 @@ function updateHud() {
   $('timer').classList.toggle('urgent', hunt && !!s.ll);
   $('timer').classList.toggle('drop', drop);
   $('cSk').textContent = s.sk ?? '-';
+  $('skLabel').textContent = s.sk === 1 ? 'skimmer' : 'skimmers';
   $('cBw').textContent = s.bw ?? '-';
   $('counter').classList.toggle('hidden', !(hunt || drop));
   $('lastLight').classList.toggle('hidden', !(hunt && s.ll));
@@ -568,11 +621,27 @@ function updateHud() {
   $('skimHud').classList.toggle('hidden', !showSkim);
   $('burrowHud').classList.toggle('hidden', !showBurrow);
   mini.classList.toggle('blind', role === 1);
+  $('compass').classList.toggle('hidden', !showSkim);
+  if (!showSkim) G.guide = null;
+  mini.classList.toggle('selectable', showSkim);
+  $('compass').setAttribute('aria-pressed', !!G.guide);
+  $('guideLabel').textContent = G.guide ? 'Cancel' : 'To glass';
   if (showSkim) {
+    const shield = me.shield ?? 0;
+    $('shieldLabel').textContent = me.guard ? 'Guard' : shield < 0 ? 'Spent' : shield === SIM.K.SHIELD_CHARGE ? 'Armed' : 'Shield';
+    $('shield').classList.toggle('armed', !!me.guard || shield === SIM.K.SHIELD_CHARGE);
+    for (const [i, dot] of [...$('charge').children].entries()) dot.classList.toggle('charged', i < shield);
+    if (me.danger === 2 && G.danger !== 2 && performance.now() / 1000 >= (G.nextPulse || 0)) {
+      sfx.rumble(0.45); G.nextPulse = performance.now() / 1000 + 2;
+    }
+    G.danger = me.danger || 0;
+    const safe = net.pred && SIM.onPan(pansNow(), net.pred.x, net.pred.y);
+    $('proximity').textContent = safe ? 'On glass' : ['Clear', 'Tremors', 'Very close'][G.danger];
+    $('proximity').dataset.level = G.danger;
     const fuel = net.pred ? net.pred.fuel : me.fuel || 0;
     setFuel(fuel);
     const dashOk = (me.dcd || 0) <= 0 && fuel >= RULES.DASH_COST && (hunt || drop);
-    setCooldown($('abDash'), me.dcd || 0, RULES.DASH_CD, !dashOk && (me.dcd || 0) <= 0);
+    setCooldown($('abDash'), me.dcd || 0, SIM.HULLS[prefs.hull].dashCD || RULES.DASH_CD, !dashOk && (me.dcd || 0) <= 0);
     setCharges($('abFlare'), me.flares | 0, hunt);
     const thumpers = me.thumpers | 0;
     const sabotage = lobbyState ? !!lobbyState.settings.sabotage : G.maxThumpers > 0 || thumpers > 0;
@@ -630,10 +699,10 @@ function setCharges(btn, n, live) {
 function updateNoise(dt, now) {
   const s = latest; if (!s || !net.pred || net.pred.role !== 0) return;
   const p = net.pred;
-  if (p.dashT > 0 && G.prevDashT <= 0) G.dashNoise = now + 0.4;
+  if (p.dashT > 0 && G.prevDashT <= 0) { G.dashNoise = now + 0.4; sfx.dash(); }
   G.prevDashT = p.dashT;
   // local estimate reacts on the same frame; the server's me.noise (when sent) is the truth
-  let n = p.fuel <= 0 ? NOISE.empty : net.boosting ? NOISE.boost : NOISE.cruise;
+  let n = p.fuel <= 0 || input.brake ? NOISE.empty : net.boosting ? (SIM.HULLS[prefs.hull].boostNoise || NOISE.boost) : NOISE.cruise;
   if (now < G.dashNoise) n = Math.max(n, NOISE.dash);
   if (now < G.pickNoise) n = Math.max(n, G.pickNoiseV);
   if (now < G.flareNoise) n = Math.max(n, NOISE.flare);
@@ -684,7 +753,7 @@ function setScoreboard(v) { sbOpen = v; $('scoreboard').classList.toggle('hidden
 // ---------- minimap
 function drawMinimap(players, now) {
   if (!latest || !map) return;
-  const S = mini.width, pad = 11, k = (S - pad * 2) / WORLD, s = latest, blind = G.role === 1;
+  const S = mini.width, pad = MAP_PAD, k = (S - pad * 2) / WORLD, s = latest, blind = G.role === 1;
   const pans = pansNow().pans;
   mctx.clearRect(0, 0, S, S);
   mctx.save();
@@ -702,6 +771,12 @@ function drawMinimap(players, now) {
     for (const t of s.th || []) {
       const r = 4 + 3 * ((now * 3) % 1);
       mctx.strokeStyle = 'rgba(111,227,238,0.9)'; mctx.lineWidth = 1.2; mctx.beginPath(); mctx.arc(t[0] * k, t[1] * k, r, 0, Math.PI * 2); mctx.stroke();
+    }
+    const goal = G.guide && pans[G.guide.index];
+    if (goal && net.pred) {
+      mctx.strokeStyle = '#adfffe'; mctx.lineWidth = 2; mctx.beginPath();
+      mctx.moveTo(net.pred.x * k, net.pred.y * k); mctx.lineTo(goal.x * k, goal.y * k); mctx.stroke();
+      mctx.beginPath(); mctx.arc(goal.x * k, goal.y * k, goal.r * k + 3, 0, Math.PI * 2); mctx.stroke();
     }
     // recent cracks and eruptions
     for (const w of G.warns) {
@@ -746,18 +821,21 @@ function drawMinimap(players, now) {
 }
 
 // ---------- input
-const input = { a: 0, b: false, dash: false, flare: false, thump: false, erupt: false };
+const input = { a: 0, brake: false, b: false, dash: false, flare: false, thump: false, erupt: false };
 const steering = new Steering(GROUND_SCALE_Y);
-let mouseDown = false, spaceDown = false, touchBoost = false;
+let brakeKey = false, brakePointer = false, mouseDown = false, spaceDown = false, touchBoost = false;
 function resetControls(angle = steering.angle) {
+  G.guide = null;
   steering.reset(angle);
-  mouseDown = spaceDown = touchBoost = false;
+  stick = null;
+  brakeKey = brakePointer = input.brake = mouseDown = spaceDown = touchBoost = false;
   input.b = input.dash = input.flare = input.thump = input.erupt = false;
   setScoreboard(false);
 }
 const typing = () => ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement && document.activeElement.tagName);
-const burrowing = () => G.role === 1;
+const burrowing = () => !run && G.role === 1;
 function point(e) {
+  G.guide = null;
   steering.point(e.clientX - innerWidth / 2, e.clientY - innerHeight / 2);
 }
 $('game').addEventListener('mousemove', point);
@@ -771,42 +849,75 @@ addEventListener('blur', () => resetControls());
 addEventListener('keydown', e => {
   if (e.code === 'F3') { prefs.stats = !prefs.stats; save('stats', prefs.stats ? 1 : 0); $('showStats').checked = prefs.stats; e.preventDefault(); return; }
   if (current !== 'game' || typing()) return;
-  if (steering.key(e.code, true)) { e.preventDefault(); return; }
+  if (steering.key(e.code, true)) { G.guide = null; e.preventDefault(); return; }
+  if (run && e.code === 'KeyR' && !e.repeat) { startRun(); return; }
+  if (run && e.code === 'Tab') { e.preventDefault(); return; }
+  if (e.code === 'KeyX') brakeKey = true;
   if (e.code === 'Tab') { e.preventDefault(); setScoreboard(true); return; }
   if (e.code === 'Space') { e.preventDefault(); spaceDown = true; if (!e.repeat && burrowing()) input.erupt = true; }
   if (e.repeat) return;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.dash = true;
+  if (e.code === 'KeyG') glide();
   if (e.code === 'KeyF') input.flare = true;
   if (e.code === 'KeyQ') input.thump = true;
   if (e.code === 'KeyE' && burrowing()) input.erupt = true;
 });
 addEventListener('keyup', e => {
+  if (e.code === 'KeyX') brakeKey = false;
   if (e.code === 'Space') spaceDown = false; if (e.code === 'Tab') setScoreboard(false);
   steering.key(e.code, false);
 });
+$('abBrake').addEventListener('pointerdown', e => {
+  $('abBrake').setPointerCapture(e.pointerId);
+  brakePointer = true;
+});
+$('abBrake').addEventListener('lostpointercapture', () => brakePointer = false);
 $('abDash').addEventListener('click', () => input.dash = true);
 $('abFlare').addEventListener('click', () => input.flare = true);
 $('abThump').addEventListener('click', () => input.thump = true);
 $('abErupt').addEventListener('click', () => input.erupt = true);
 setInterval(() => { if (G.role === 1 && latest && latest.me && latest.me.windup > 0 && !$('coach').classList.contains('hidden')) hideCoach(); }, 250);
+// Tap to point, or drag from a floating thumbstick. A second finger boosts
+// without changing the first finger's course, even when fingers lift out of order.
+let stick = null;
 const touch = e => {
   if (e.cancelable) e.preventDefault();
-  // Only fingers on the playfield count. Tapping a HUD ability shouldn't boost.
-  const fingers = e.targetTouches;
-  if (fingers.length) point(fingers[0]);
+  const fingers = [...e.targetTouches];
   touchBoost = fingers.length >= 2;
-  if (e.type === 'touchstart' && touchBoost && burrowing()) input.erupt = true;
+  if (e.type === 'touchstart' && fingers.length === 2 && burrowing()) input.erupt = true;
+  if (e.type === 'touchstart' && fingers.length === 1) {
+    const f = fingers[0];
+    stick = { id: f.identifier, x: f.clientX, y: f.clientY, dx: 0, dy: 0 };
+    point(f);
+  }
+  if (!stick) return;
+  const finger = fingers.find(f => f.identifier === stick.id);
+  if (!finger) { stick = null; return; }
+  const dx = finger.clientX - stick.x, dy = finger.clientY - stick.y;
+  const len = Math.hypot(dx, dy);
+  const k = 34 / Math.max(34, len);
+  stick.dx = dx * k; stick.dy = dy * k;
+  if (len >= 9) { G.guide = null; steering.point(dx * 2, dy * 2); }
 };
 for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) $('game').addEventListener(t, touch, { passive: false });
 
 // Keep sending inputs when GPU frames arrive slower than the simulation.
 // Also sample immediately before drawing so each frame sees the latest turn.
 function pumpInput() {
-  if (current !== 'game' || !net.pred || document.hidden) return;
+  if (current !== 'game' || (!run && !net.pred) || document.hidden) return;
   input.b = !burrowing() && (mouseDown || spaceDown || touchBoost);
+  if (G.guide) {
+    const pan = pansNow().pans[G.guide.index];
+    const angle = glassHeading(net.pred, pan, G.guide.rocks, SIM.K.SKIM_RADIUS);
+    if (angle === null || steering.keys.size) G.guide = null;
+    else steering.angle = angle;
+  }
   input.a = steering.angle;
+  input.brake = !burrowing() && !input.b && (brakeKey || brakePointer);
+  $('abBrake').classList.toggle('pressed', input.brake);
+  if (run) { advanceRun(); return; }
   for (const inp of net.update(performance.now() / 1000, input)) {
-    send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
+    send({ t: 'input', s: inp.s, a: inp.a, b: inp.b, brake: inp.brake, d: inp.d, f: inp.f, h: inp.h, e: inp.e });
   }
 }
 setInterval(pumpInput, 1000 / (2 * SIM.K.TICK_RATE));
@@ -832,17 +943,55 @@ function wormSense(players) {
 
 // The cyan chevron tracks the requested course even while the hull is turning.
 // When fuel is low a gold diamond points to the closest visible pickup.
-function drawCourse(w, h) {
+function drawCourse(w, h, now) {
   const p = net.pred;
   if (!p) return;
-  const radius = Math.max(38, Math.min(86, h * 0.09));
+  const me = latest.me;
+  const radius = Math.max(38, Math.min(86, h * 0.09, w * 0.14));
   const a = Math.atan2(Math.sin(input.a) * GROUND_SCALE_Y, Math.cos(input.a));
   rctx.save();
   rctx.translate(w / 2, h / 2);
+  if (me.shield === SIM.K.SHIELD_CHARGE || me.guard) {
+    // A broken shield expands into a brief, clearly visible grace period.
+    const r = radius * (me.guard ? 1.5 - me.guard * 0.85 : 0.68);
+    rctx.save();
+    rctx.lineWidth = 2.5;
+    rctx.strokeStyle = me.guard ? '#fff1af' : '#96fff4';
+    rctx.fillStyle = 'rgba(82,252,224,0.12)';
+    rctx.shadowColor = '#42fbff'; rctx.shadowBlur = 8;
+    rctx.beginPath(); rctx.arc(0, 0, r, 0, Math.PI * 2); rctx.fill(); rctx.stroke();
+    rctx.restore();
+  }
+  if (G.danger || G.guide) {
+    const pans = pansNow().pans;
+    const pan = pans[G.guide?.index ?? nearestGlass(p, pans)];
+    const distance = pan && Math.hypot(pan.x - p.x, pan.y - p.y) - pan.r;
+    if (pan && distance > 0) {
+      const angle = Math.atan2((pan.y - p.y) * GROUND_SCALE_Y, pan.x - p.x);
+      rctx.save();
+      rctx.translate(Math.cos(angle) * (radius + 54), Math.sin(angle) * (radius + 42));
+      rctx.fillStyle = 'rgba(10,22,42,.85)'; rctx.strokeStyle = '#85f3f6'; rctx.lineWidth = 1;
+      rctx.beginPath(); rctx.roundRect(-39, -11, 78, 22, 10); rctx.fill(); rctx.stroke();
+      rctx.fillStyle = '#affcff'; rctx.font = 'bold 11px system-ui'; rctx.textAlign = 'center';
+      rctx.fillText('GLASS ' + Math.ceil(distance), 0, 4);
+      rctx.restore();
+    }
+  }
+  if (G.danger && !SIM.onPan(pansNow(), p.x, p.y)) {
+    rctx.save();
+    rctx.strokeStyle = G.danger === 2 ? '#ff5739' : '#ffb569';
+    rctx.globalAlpha = 0.65 + 0.3 * Math.sin(now * 8);
+    rctx.lineWidth = 3;
+    for (let i = 0; i < 4; i++) {
+      rctx.rotate(Math.PI / 2);
+      rctx.beginPath(); rctx.arc(0, 0, radius + 8, 0.44, 1.13); rctx.stroke();
+    }
+    rctx.restore();
+  }
   rctx.strokeStyle = '#142338'; rctx.lineWidth = 2; rctx.lineJoin = 'round';
   rctx.save();
   rctx.rotate(a); rctx.translate(radius, 0);
-  rctx.fillStyle = '#95f9ff';
+  rctx.fillStyle = input.brake ? '#ffce65' : '#95f9ff';
   rctx.beginPath(); rctx.moveTo(7, 0); rctx.lineTo(-4, -10); rctx.lineTo(-1, 0);
   rctx.lineTo(-4, 10); rctx.closePath(); rctx.stroke(); rctx.fill();
   rctx.restore();
@@ -861,16 +1010,40 @@ function drawCourse(w, h) {
     }
   }
   rctx.restore();
+  // Only public windup events can draw a strike location.
+  for (const q of G.warns) {
+    if (q.done || q.eat || now - q.t > 0.5 || Math.hypot(q.x - p.x, q.y - p.y) > 260) continue;
+    const at = renderer.toScreen(q.x, q.y, 0);
+    const rim = renderer.toScreen(q.x + RULES.ERUPT_R, q.y, 0);
+    if (!at || !rim) continue;
+    const r = Math.abs(rim.x - at.x);
+    rctx.save(); rctx.translate(at.x, at.y); rctx.scale(1, GROUND_SCALE_Y);
+    rctx.strokeStyle = '#ff553a'; rctx.lineWidth = 3;
+    rctx.beginPath(); rctx.arc(0, 0, r, 0, Math.PI * 2); rctx.stroke();
+    rctx.strokeStyle = '#ffe9a9';
+    rctx.beginPath(); rctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.max(0, 1 - (now - q.t) / 0.44)); rctx.stroke();
+    rctx.restore();
+  }
 }
 
 // Arrows at the screen edge toward noise you can't see yet (worm only).
 const radar = $('radar'), rctx = radar.getContext('2d', hudOptions);
+function drawStick() {
+  if (stick) {
+    rctx.save(); rctx.translate(stick.x, stick.y);
+    rctx.fillStyle = 'rgba(16,17,35,.4)'; rctx.strokeStyle = '#b4faff'; rctx.lineWidth = 1.5;
+    rctx.beginPath(); rctx.arc(0, 0, 44, 0, Math.PI * 2); rctx.fill(); rctx.stroke();
+    rctx.fillStyle = '#93faff'; rctx.beginPath(); rctx.arc(stick.dx, stick.dy, 13, 0, Math.PI * 2); rctx.fill();
+    rctx.restore();
+  }
+}
 function drawRadar(now) {
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   if (radar.width !== Math.round(W * dpr) || radar.height !== Math.round(H * dpr)) { radar.width = Math.round(W * dpr); radar.height = Math.round(H * dpr); }
   rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   rctx.clearRect(0, 0, W, H);
-  if (G.role === 0) return drawCourse(W, H);
+  drawStick();
+  if (G.role === 0) return drawCourse(W, H, now);
   if (!latest || latest.ph !== 'hunt' || now < G.blindUntil) return;
   const m = myPos(); if (!m) return;
   const c = renderer.toScreen(m.x, m.y, 0); if (!c) return;
@@ -909,6 +1082,77 @@ function drawRadar(now) {
   }
 }
 
+// ---------- Glass Run: local solo circuit
+let run = null;
+const soloRoster = new Map();
+$('glassRun').onclick = () => {
+  if (ws && ws.readyState < 2) return;
+  unlock();
+  soloRoster.set(1, { id: 1, name: myName(), color: prefs.color, hull: prefs.hull });
+  const course = courseMap(window.SSWorld);
+  renderer.buildWorld(WORLD, course);
+  startRun(course);
+};
+$('retryRun').onclick = () => startRun();
+function startRun(course = run.map) {
+  run = new GlassRun(course, readRecord(localStorage.getItem(RECORD_KEY)));
+  resetControls(0);
+  bannerTimer = momentTimer = 0;
+  for (const id of ['banner', 'moment', 'coach', 'strike', 'raceMessage']) $(id).classList.add('hidden');
+  $('feed').replaceChildren();
+  $('hud').classList.add('racing');
+  $('skimHud').classList.remove('hidden');
+  $('abDash').classList.remove('spent');
+  mini.classList.remove('blind', 'selectable');
+  show('game');
+  $('raceMessage').disabled = true;
+  $('raceBest').textContent = run.best ? seconds(run.best.ticks) : '—';
+}
+document.addEventListener('visibilitychange', () => {
+  if (run) run.last = null;
+  if (document.hidden) resetControls();
+});
+function advanceRun() {
+  if (run.done) return;
+  const gate = run.index, dash = run.p.dashT;
+  run.advance(performance.now() / 1000, input);
+  if (dash <= 0 && run.p.dashT > 0) sfx.dash();
+  if (run.done) {
+    if (run.record) {
+      try { localStorage.setItem(RECORD_KEY, JSON.stringify(run.best)); }
+      catch { banner('Record could not be saved on this device.', 'hot'); }
+      $('raceBest').textContent = seconds(run.ticks);
+    }
+    // A slow 3D frame may still be in flight when the run finishes.
+    const result = run.record ? 'Personal best!' : run.finished ? 'Course complete' : 'Time up';
+    $('raceMessage').disabled = false;
+    $('raceMessage').textContent = result + ' · ' + seconds(run.ticks) + ' · Tap to retry';
+    $('raceMessage').classList.remove('hidden');
+    if (run.finished) sfx.win(); else sfx.lose();
+  } else if (gate !== run.index) {
+    sfx.pickup(true);
+    R('ring', ...run.gates[gate], 90, '#ffe589', 0.45, 0.4);
+  }
+}
+function renderRun(dt) {
+  pumpInput();
+  const pilot = run.view(input);
+  safeRender(dt, { players: [pilot], shards: emptyMap, state: null, myId: 1, myRole: 0,
+    roster: soloRoster, ripples: noRipples, rippleTick: 0 });
+  drawRun(run, renderer, rctx, mctx, pilot);
+  drawStick();
+  $('gateCount').textContent = run.index + ' / ' + run.gates.length;
+  $('raceTime').textContent = seconds(Math.max(0, run.ticks));
+  setFuel(run.p.fuel);
+  setCooldown($('abDash'), run.cooldown / SIM.K.TICK_RATE, RULES.DASH_CD, run.p.fuel < RULES.DASH_COST);
+  const message = $('raceMessage');
+  message.classList.toggle('hidden', !run.done && run.ticks >= 0);
+  if (run.ticks < 0) {
+    message.textContent = 'Follow the gold rings · ' + Math.ceil(-run.ticks / SIM.K.TICK_RATE);
+  }
+}
+$('raceMessage').onclick = () => { if (run?.done) startRun(); };
+
 // ---------- main loop
 let last = performance.now(), avgMs = 16.7, fpsT = 0, frames = 0, fps = 60, nextAdapt = last + 1000;
 const emptyMap = new Map(), noRipples = [];
@@ -937,6 +1181,7 @@ function frame(now) {
   if (renderer) {
     const f = window.__ssFake;  // staged scenes for automated screenshots (may carry myRole, ripples, rippleTick)
     if (f) safeRender(dt, { myRole: 0, ripples: noRipples, rippleTick: 0, ...f });
+    else if (run) renderRun(dt);
     else if (myId !== null && current === 'game') {
       pumpInput();
       const players = net.view(tsec, input);
@@ -974,7 +1219,10 @@ function frame(now) {
   }
   const showStats = prefs.stats && current === 'game';
   $('stats').classList.toggle('hidden', !showStats);
-  if (showStats && renderer) $('stats').textContent = `${fps} fps, ${Math.round(net.ping)} ms ping, ${renderer.quality} graphics at ${Math.round(renderer.resScale * 100)}% resolution`;
+  if (showStats && renderer) {
+    const link = run ? 'solo' : Math.round(net.ping) + ' ms ping';
+    $('stats').textContent = `${fps} fps, ${link}, ${renderer.quality} graphics at ${Math.round(renderer.resScale * 100)}% resolution`;
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -982,5 +1230,5 @@ requestAnimationFrame(frame);
 // for automated checks
 window.__ss = {
   get renderer() { return renderer; }, get state() { return latest; }, get net() { return net; }, get myId() { return myId; },
-  get role() { return G.role; }, get game() { return G; }, get input() { return input; }, PRESETS,
+  get run() { return run; }, get role() { return G.role; }, get game() { return G; }, get input() { return input; }, PRESETS,
 };
