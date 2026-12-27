@@ -140,15 +140,28 @@
   <!-- burrower -->
   <div id="burrowHud" class="bottomHud hidden">
     <div class="pack"><b id="packN">1</b><span id="packTxt">alone in the dark</span></div>
-    <button id="abErupt" class="ability big" aria-label="Erupt"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Erupt</b><kbd>Click</kbd></button>
+    <button id="abErupt" class="ability big" aria-label="Erupt"><svg viewBox="0 0 44 44"><circle class="track" cx="22" cy="22" r="19"/><circle class="cd" cx="22" cy="22" r="19"/></svg><b>Erupt</b><kbd>Space</kbd></button>
     <div class="hint" id="burrowHint">Ripples are noise. Loud ones are close to the truth.</div>
   </div>
 
+  <canvas id="radar"></canvas>
+  <div id="strike" class="hidden">Strike!</div>
+  <div id="coach" class="hidden">
+    <h3>You are the Hunger</h3>
+    <ol>
+      <li><b>Rings are noise.</b> Swim toward the brightest ones. Arrows at the edge point to noise off screen.</li>
+      <li><b>Close up you feel them.</b> Warm heartbeats are skimmers right above you.</li>
+      <li><b>When a heartbeat is inside your ring, strike.</b> Click, Space or E. Lead moving prey: there's a short windup.</li>
+    </ol>
+    <p class="muted">You can't break glass. Miss and you're stuck for a moment.</p>
+  </div>
+  <div id="live" aria-label="Live scores"><div class="head"><span>Scores</span><span id="liveRank"></span></div><ol id="liveList"></ol></div>
   <canvas id="minimap" width="180" height="180"></canvas>
   <div id="bottomLeft">
     <button id="leaveGame" class="chip">Leave</button>
     <button id="copyLink2" class="chip hidden">Copy invite</button>
     <span id="count"></span>
+    <span class="chip ghost"><kbd>WASD</kbd> or mouse to steer</span>
     <span class="chip ghost"><kbd>Tab</kbd> scores</span>
   </div>
 

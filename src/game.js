@@ -33,7 +33,9 @@ const C = {
   ERUPT_HIT_STUN: 0.5,
   ERUPT_CD: 2.2,
   PAN_MIN_FRAC: 0.55,         // pans crack down to 55% of their radius over last light
-  HUNTER_MIN_DIST: 600,       // burrowers start at least this far from every skimmer
+  HUNTER_MIN_DIST: 600,
+  SENSE_RADIUS: 240,          // burrowers feel skimmers this close (not on glass)
+  SENSE_WOBBLE: 12,       // burrowers start at least this far from every skimmer
   // noise
   NOISE_CRUISE: 0.25,
   NOISE_BOOST: 0.7,
@@ -54,9 +56,14 @@ const C = {
 
 const DIFFICULTY = {
   // react: seconds before a skimmer bot notices a crack; notice: chance it notices at all
-  easy:   { think: [0.4, 0.6],   noise: 0.5,  ability: 0.25, boost: 0.12, erupt: 42, sneaky: 0.0, react: 0.5,  notice: 0.6 },
-  normal: { think: [0.2, 0.32],  noise: 0.25, ability: 0.55, boost: 0.06, erupt: 60, sneaky: 0.4, react: 0.34, notice: 0.8 },
-  hard:   { think: [0.09, 0.16], noise: 0.1,  ability: 0.9,  boost: 0.03, erupt: 68, sneaky: 0.8, react: 0.2,  notice: 0.95 },
+  // burrower bots: aim = how far off their read of a target is (units), commit = ripples heard
+  // before striking, strike = chance per think to erupt when in range, foresee = reads fuel stops
+  easy:   { think: [0.4, 0.6],   noise: 0.5,  ability: 0.2,  boost: 0.12, erupt: 46, sneaky: 0.0, react: 0.55, notice: 0.5,
+            aim: 70, commit: 9, strike: 0.25, foresee: false },
+  normal: { think: [0.22, 0.34], noise: 0.3,  ability: 0.4,  boost: 0.07, erupt: 56, sneaky: 0.3, react: 0.42, notice: 0.65,
+            aim: 48, commit: 7, strike: 0.4, foresee: false },
+  hard:   { think: [0.09, 0.16], noise: 0.1,  ability: 0.9,  boost: 0.03, erupt: 68, sneaky: 0.8, react: 0.2,  notice: 0.95,
+            aim: 14, commit: 4, strike: 0.8, foresee: true },
 };
 
 const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae', '#3de8d0', '#ff8f3d',
@@ -350,7 +357,7 @@ class Room {
     const seq = Number(inp.s) | 0;
     if (seq <= p.ack && p.queue.length === 0 && seq !== 0) return;
     p.queue.push({ s: seq, a: Number(inp.a), b: !!inp.b, d: !!inp.d, f: !!inp.f, h: !!inp.h, e: !!inp.e });
-    if (p.queue.length > 8) {
+    if (p.queue.length > 20) {
       // client is far ahead (lag spike): keep the newest few but don't lose any presses
       const dropped = p.queue.splice(0, p.queue.length - 3);
       for (const k of ['d', 'f', 'h', 'e']) if (dropped.some(q => q[k])) p.queue[0][k] = true;
@@ -525,7 +532,7 @@ class Room {
       this.fitTrack(tr);
       // checked every tick: a head-on pass closes ~450 units/s, too fast for the think cadence
       const lead = this.predictTrack(tr, C.ERUPT_WINDUP);
-      if (tr.h.length >= 4 && dist2(lead.x, lead.y, p.x, p.y) < bot.diff.erupt ** 2 && p.ecd <= 0 && p.stun <= 0 && Math.random() < 0.5) {
+      if (tr.h.length >= bot.diff.commit && dist2(lead.x, lead.y, p.x, p.y) < bot.diff.erupt ** 2 && p.ecd <= 0 && p.stun <= 0 && Math.random() < bot.diff.strike * 0.5) {
         bot.want.e = true; bot.mem = null;
       }
     } else if (this.tick - tr.last > K.TICK_RATE * 2.5) bot.mem = null;
@@ -560,9 +567,10 @@ class Room {
   }
 
   predictTrack(tr, ahead) {
-    if (tr.stop && this.tick + ahead * K.TICK_RATE >= tr.stop.t) return { x: tr.stop.x, y: tr.stop.y };
+    const ox = tr.ox || 0, oy = tr.oy || 0;
+    if (tr.stop && tr.foresee && this.tick + ahead * K.TICK_RATE >= tr.stop.t) return { x: tr.stop.x + ox, y: tr.stop.y + oy };
     const t = (this.tick - tr.mt) / K.TICK_RATE + ahead;
-    return { x: tr.mx + tr.vx * t, y: tr.my + tr.vy * t };
+    return { x: tr.mx + tr.vx * t + ox, y: tr.my + tr.vy * t + oy };
   }
 
   botBurrower(p) {
@@ -577,7 +585,11 @@ class Room {
         const sc = (r[2] + 1) / (dd + 150);
         if (sc > bestScore) { bestScore = sc; best = r; }
       }
-      if (best) { bot.mem = { h: [[best[0], best[1], this.tick]], last: this.tick }; this.fitTrack(bot.mem); }
+      if (best) {
+        const ea = Math.random() * Math.PI * 2, em = d.aim * (0.4 + Math.random() * 0.6);
+        bot.mem = { h: [[best[0], best[1], this.tick]], last: this.tick, ox: Math.cos(ea) * em, oy: Math.sin(ea) * em, foresee: d.foresee };
+        this.fitTrack(bot.mem);
+      }
     }
     let aim;
     const tr = bot.mem;
@@ -594,7 +606,7 @@ class Room {
         if (Math.sqrt(dist2(q.x, q.y, p.x, p.y)) <= speed * t) { aim = q; break; }
       }
       if (onPan(this.simMap, aim.x, aim.y, -6)) aim = lead;
-      if (tr.h.length >= 4 && dl < d.erupt && p.ecd <= 0 && p.stun <= 0) { bot.want.e = true; bot.mem = null; }
+      if (tr.h.length >= d.commit && dl < d.erupt && p.ecd <= 0 && p.stun <= 0 && Math.random() < d.strike) { bot.want.e = true; bot.mem = null; }
     } else {
       if (!bot.wander || dist2(bot.wander.x, bot.wander.y, p.x, p.y) < 120 ** 2) {
         bot.wander = { x: rand(250, C.WORLD - 250), y: rand(250, C.WORLD - 250) };
@@ -647,28 +659,42 @@ class Room {
           if (p.role === ROLE.SKIMMER) this.botSkimmer(p); else this.botBurrower(p);
         } else if (p.role === ROLE.BURROWER) this.botTrack(p);
         press = p.bot.want; p.bot.want = {};
-      } else if (p.queue.length) {
-        const q = p.queue.shift();
-        if (Number.isFinite(q.a)) p.input.a = q.a;
-        p.input.b = q.b;
-        press = q;
-        if (q.s) p.ack = q.s;
+      }
+      // humans move once per input they sent, exactly like their client predicted it. A small
+      // backlog (network jitter, a server tick that ran late) is worked off two steps a tick
+      // instead of being dropped, and a starved player keeps gliding on its last input.
+      let moves = 1;
+      if (!p.isBot) {
+        moves = p.queue.length > 2 ? 2 : Math.min(1, p.queue.length);
+        if (moves === 0) { p.starve = (p.starve || 0) + 1; moves = p.starve > 4 ? 1 : 0; }
+        else p.starve = 0;
       }
       p.dcd = Math.max(0, p.dcd - dt);
       p.ecd = Math.max(0, p.ecd - dt);
       p.blindT = Math.max(0, p.blindT - dt);
       p.outT = Math.max(0, p.outT - dt);
       p.noiseT = Math.max(0, p.noiseT - dt);
-      if (press.d) this.tryDash(p);
-      if (press.f) this.tryFlare(p);
-      if (press.h) this.tryThumper(p);
-      if (press.e) this.tryErupt(p);
-      if (p.windT > 0) {
-        p.windT -= dt;
-        if (p.windT <= 1e-9) { p.windT = 0; if (hunt) this.erupt(p); else p.stun = 0; }
+      for (let m = 0; m < Math.max(1, moves); m++) {
+        if (!p.isBot && p.queue.length && moves > 0) {
+          const q = p.queue.shift();
+          if (Number.isFinite(q.a)) p.input.a = q.a;
+          p.input.b = q.b;
+          press = q;
+          if (q.s) p.ack = q.s;
+        }
+        if (press.d) this.tryDash(p);
+        if (press.f) this.tryFlare(p);
+        if (press.h) this.tryThumper(p);
+        if (press.e) this.tryErupt(p);
+        press = {};
+        if (m === 0 && p.windT > 0) {
+          p.windT -= dt;
+          if (p.windT <= 1e-9) { p.windT = 0; if (hunt) this.erupt(p); else p.stun = 0; }
+        }
+        if (moves === 0) break;          // waiting for this player's next input: hold still
+        const res = stepPlayer(p, p.input, dt, this.simMap);
+        p.boosting = res.boosting;
       }
-      const res = stepPlayer(p, p.input, dt, this.simMap);
-      p.boosting = res.boosting;
     }
 
     if (hunt) {
@@ -786,7 +812,25 @@ class Room {
       fuel: r2(p.fuel), dcd: r2(p.dcd), flares: p.flares, thumpers: p.thumpersLeft, ecd: r2(p.ecd),
       crown: p.crown ? 1 : 0, dusk: p.dusk ? 1 : 0, alive: p.alive && this.phase !== 'lobby', score: p.score,
       blind: r2(p.blindT), windup: r2(p.windT), noise: r2(p.noise),
+      tr: p.role === ROLE.BURROWER && p.alive && this.phase === 'hunt' ? this.tremorsFor(p) : undefined,
     };
+  }
+
+  // A burrower physically feels skimmers right above it: [[id, x, y, closeness 0..9]] within
+  // SENSE_RADIUS, nobody on glass, nothing while blinded. Each position wobbles slowly by up to
+  // SENSE_WOBBLE so it reads as a feeling, not a radar blip.
+  tremorsFor(p) {
+    if (p.blindT > 0) return [];
+    const out = [], R = C.SENSE_RADIUS;
+    for (const q of this.players.values()) {
+      if (!q.alive || q.role !== ROLE.SKIMMER) continue;
+      const d2 = dist2(q.x, q.y, p.x, p.y);
+      if (d2 > R * R || this.onPan(q.x, q.y)) continue;
+      const h = (q.id * 2.399) % 6.283, w = this.tick * 0.07 + h;
+      out.push([q.id, Math.round(q.x + Math.cos(w) * C.SENSE_WOBBLE), Math.round(q.y + Math.sin(w * 1.3) * C.SENSE_WOBBLE),
+        Math.round((1 - Math.sqrt(d2) / R) * 9)]);
+    }
+    return out;
   }
 
   allShards() {
