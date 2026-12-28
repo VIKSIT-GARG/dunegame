@@ -14,7 +14,7 @@ const COLORS = ['#e8553d', '#3da5e8', '#5fd16a', '#e8c23d', '#b15fe8', '#e85fae'
 const DEMO_SEED = 0x5a1d;
 const SIM = window.SSSim;
 // rule constants mirrored from docs/hunger-spec.md (HUD only; the server is authoritative)
-const RULES = { DASH_COST: SIM.K.DASH_COST, DASH_CD: SIM.K.DASH_CD, ERUPT_CD: 2.2, ERUPT_R: 92, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
+const RULES = { DASH_COST: SIM.K.DASH_COST, DASH_CD: SIM.K.DASH_CD, ERUPT_CD: 2.2, ERUPT_R: SIM.K.ERUPT_RADIUS, FLARE_RADIUS: 260, FLARE_BLIND: 3, FUEL_LOW: 20 };
 const NOISE = { cruise: 0.25, boost: 0.7, dash: 1.0, pick: 0.6, pickBig: 0.9, flare: 1.0, empty: 0.1 };
 
 // ---------- settings (persisted)
