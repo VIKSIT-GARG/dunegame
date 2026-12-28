@@ -250,7 +250,7 @@ const CAM_OFFSET = new THREE.Vector3(0, 540, 380);
 export const GROUND_SCALE_Y = CAM_OFFSET.y / CAM_OFFSET.length();
 const SKIM_R = 18;            // skimmers are one fixed size now
 const WORM_R = 46;            // burrower body radius (visual)
-const ERUPT_R = 92;           // must match C.ERUPT_RADIUS on the server
+const ERUPT_R = globalThis.SSSim.K.ERUPT_RADIUS;
 const WINDUP = globalThis.SSSim.K.ERUPT_WINDUP;
 
 // Shader chunk: world-space triplanar texturing for instanced rocks (no UV seams)

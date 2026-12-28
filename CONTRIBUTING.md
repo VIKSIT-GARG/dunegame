@@ -52,7 +52,7 @@ Please keep these true in every change. Reviewers will check them.
 
 - **The worm stays blind.** Burrowers never receive skimmer positions, except the short-range tremor sense (`me.tr`, skimmers within `SENSE_RADIUS`). Never add skimmer data to the burrower view.
 - **The server decides.** The client only predicts its own movement through `src/shared/sim.js`. Any change to movement goes in `sim.js` so both sides stay in step.
-- **Keep copied constants in sync.** The eruption radius (`92`) is copied in `src/game.js` (`C.ERUPT_RADIUS`), `public/js/renderer.js` (`ERUPT_R`) and `public/js/main.js` (`RULES.ERUPT_R`). Change all three, or better, move it into `sim.js`'s `K` the way `ERUPT_WINDUP` already is.
+- **Keep copied constants in sync.** Shared constants such as the eruption radius live in `sim.js`'s `K` (`K.ERUPT_RADIUS`, like `ERUPT_WINDUP`) and are read from there by `src/game.js`, `public/js/renderer.js` and `public/js/main.js`. Add new shared constants to `K` instead of copying a value into each file.
 - **No shader compiles mid-game.** New effects must be warmed up at load. Check that `renderer.info.programs.length` stays the same after role switches, flares and eruptions.
 - **No asset files in the game.** Textures, models and sounds are all generated in code. Screenshots in `docs/` are the only images.
 - **Every graphics preset still works.** Check Low, Medium, High and Ultra, plus Canvas Lite. Low has to run on weak laptops.
