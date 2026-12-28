@@ -1,6 +1,21 @@
 # The Hunger
 
-A multiplayer 3D browser game for 4–8 friends on Discord. Something under the sand is listening.
+An open-source, Dune-inspired multiplayer browser game. Skim the dunes quietly, or hunt blind as the worm.
+
+**[Play it now](https://sandskimmers.onrender.com/)** · free, no install, bots fill empty spots
+
+[![MIT License](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
+[![Node 18+](https://img.shields.io/badge/node-%E2%89%A518-339933.svg)](package.json)
+[![Tests](https://github.com/VIKSIT-GARG/dunegame/actions/workflows/test.yml/badge.svg)](https://github.com/VIKSIT-GARG/dunegame/actions/workflows/test.yml)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-6fe3ee.svg)](CONTRIBUTING.md)
+
+![The worm's blind view: sonar ripples, the strike ring and prey heartbeats](docs/screenshots/worm.jpg)
+
+| Pick a skimmer | Skim the dunes |
+|---|---|
+| ![Menu](docs/screenshots/menu.jpg) | ![Skimmer view](docs/screenshots/skimmer.jpg) |
+
+Made for 4–8 friends on Discord. Something under the sand is listening.
 
 One player starts as **the Hunger**, a blind burrower under the dunes. It can't see anyone; it only
 hears them. Everyone it eats becomes a burrower too, so the hunt starts as one against seven and ends
@@ -128,6 +143,13 @@ For quick testing without hosting, you can tunnel your local server with a tool 
 - `public/js/audio.js`: synthesized sound effects (WebAudio, no files)
 - `public/js/main.js`: menu, party lobby, networking, HUD and input
 - `test/`: game logic, prediction and matchmaking tests (`npm test`)
+
+## Contributing
+
+Contributions are welcome, from bug reports to new mechanics. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md) for setup, the project rules and how to send a pull request, and
+pick something from the [good first issues](https://github.com/VIKSIT-GARG/dunegame/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
