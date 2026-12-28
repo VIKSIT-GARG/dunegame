@@ -1,0 +1,51 @@
+name: Bug report
+description: Something is broken, laggy or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: |
+        1. Play now as a skimmer
+        2. Get eaten near a glass pan
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [Play now, Party, Glass Run, Menu or lobby]
+    validations:
+      required: true
+  - type: dropdown
+    id: view
+    attributes:
+      label: Graphics
+      options: [Low, Medium, High, Ultra, Canvas Lite, Not sure]
+  - type: input
+    id: device
+    attributes:
+      label: Browser, OS and GPU
+      placeholder: Chrome 131, Windows 11, GTX 1650 (or "phone, Safari")
+    validations:
+      required: true
+  - type: input
+    id: overlay
+    attributes:
+      label: FPS and ping
+      description: Press F3 in game and copy the numbers, especially for lag reports.
+      placeholder: 48 fps, 210 ms ping, medium graphics at 80% resolution
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots, clips or console errors
+      description: Optional. Press F12 and copy anything red from the Console tab.

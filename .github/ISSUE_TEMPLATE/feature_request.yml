@@ -1,0 +1,29 @@
+name: Idea or feature
+description: Suggest a mechanic, a quality-of-life change or a new mode
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What should change, in a few sentences?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it would make the game better
+      description: What moment in a round would this improve? Who does it help, skimmers or the worm?
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Anything it could break?
+      description: Optional. For example balance, the worm staying blind, or performance on Low.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Want to build it?
+      options:
+        - label: I'd like to work on this myself
