@@ -1,7 +1,25 @@
 {
-  "name": "sandskimmers",
+  "name": "the-hunger",
   "version": "1.0.0",
-  "description": "A quick multiplayer .io-style desert game for playing with friends",
+  "description": "Open-source, Dune-inspired multiplayer browser game: skim the dunes or hunt blind as the worm",
+  "homepage": "https://sandskimmers.onrender.com/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VIKSIT-GARG/dunegame.git"
+  },
+  "bugs": {
+    "url": "https://github.com/VIKSIT-GARG/dunegame/issues"
+  },
+  "keywords": [
+    "game",
+    "multiplayer",
+    "browser-game",
+    "io-game",
+    "threejs",
+    "webgl",
+    "websocket",
+    "nodejs"
+  ],
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
